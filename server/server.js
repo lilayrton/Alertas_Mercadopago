@@ -19,6 +19,8 @@ const MERCHANTS_FILE = path.join(DATA_DIR, 'merchants.json');
 const pendingStates = new Map(); // state -> { localPort, createdAt }
 const sseClients = new Map();    // userId (string) -> Set<http.ServerResponse>
 const recentPaymentIds = new Set();
+const seededUsers = new Set();   // userIds cuyo historial inicial ya se cargo para no avisar pagos viejos
+const pollingUsers = new Set();  // evita solapar consultas del mismo userId
 
 let merchants = loadMerchants(); // { [sessionToken]: { sessionToken, userId, accessToken, refreshToken, expiresAt, accountLabel } }
 
@@ -75,6 +77,22 @@ setInterval(() => {
     }
   }
 }, 25000);
+
+// Respaldo hibrido: cada 3 segundos consulta nuevos pagos para cuentas con SSE activo.
+// Si Mercado Pago no dispara webhook para transferencias por Alias/CVU, esto las detecta igual.
+setInterval(() => {
+  for (const [userId, clients] of sseClients.entries()) {
+    if (!clients || clients.size === 0) continue;
+    if (pollingUsers.has(userId)) continue;
+    const merchant = Object.values(merchants).find((m) => String(m.userId) === String(userId));
+    if (!merchant) continue;
+
+    pollingUsers.add(userId);
+    pollMerchantPayments(merchant)
+      .catch((err) => console.error(`[Poll] Error user_id=${userId}:`, err.message))
+      .finally(() => pollingUsers.delete(userId));
+  }
+}, 3000);
 
 function handleAuthLogin(url, res) {
   if (!MP_CLIENT_ID || !MP_CLIENT_SECRET) {
@@ -217,6 +235,14 @@ function handleSseEvents(url, req, res) {
 
   console.log(`[SSE] Conectado: ${merchant.accountLabel} (user_id=${userId})`);
 
+  // Si es la primera conexion de este usuario, sembrar IDs recientes de inmediato
+  if (!seededUsers.has(userId) && !pollingUsers.has(userId)) {
+    pollingUsers.add(userId);
+    pollMerchantPayments(merchant)
+      .catch((err) => console.error(`[Poll-Init] Error user_id=${userId}:`, err.message))
+      .finally(() => pollingUsers.delete(userId));
+  }
+
   req.on('close', () => {
     const set = sseClients.get(userId);
     if (set) {
@@ -238,6 +264,8 @@ async function handleMercadoPagoWebhook(url, req, res) {
 
   // Responder 200 inmediatamente a Mercado Pago
   sendJson(res, 200, { received: true });
+
+  console.log(`[Webhook RAW] query=${url.search} body=${rawBody.slice(0, 300)}`);
 
   const topic = body.type || body.topic || url.searchParams.get('type') || url.searchParams.get('topic');
   const paymentId = String(
@@ -346,6 +374,74 @@ function pushEventToUser(userId, eventName, data) {
       res.write(message);
     } catch {
       clients.delete(res);
+    }
+  }
+}
+
+async function pollMerchantPayments(merchant) {
+  const userId = String(merchant.userId);
+  const accessToken = await getValidAccessToken(merchant);
+  const searchUrl = `https://api.mercadopago.com/v1/payments/search?sort=date_approved&criteria=desc&status=approved&collector.id=${encodeURIComponent(userId)}&limit=10`;
+
+  const resp = await fetch(searchUrl, {
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      Accept: 'application/json'
+    }
+  });
+
+  if (!resp.ok) {
+    return;
+  }
+
+  const data = await resp.json();
+  const results = Array.isArray(data.results) ? data.results : [];
+
+  if (!seededUsers.has(userId)) {
+    for (const p of results) {
+      if (p && p.id) recentPaymentIds.add(`${userId}:${p.id}`);
+    }
+    seededUsers.add(userId);
+    console.log(`[Poll] Historial inicial cargado para ${merchant.accountLabel} (${results.length} pagos previos ignorados)`);
+    return;
+  }
+
+  const newPayments = [];
+  for (const p of results) {
+    if (!p || !p.id) continue;
+    if (p.live_mode === false) continue;
+    if (String(p.collector_id || '') !== userId) continue;
+
+    const dedupKey = `${userId}:${p.id}`;
+    if (recentPaymentIds.has(dedupKey)) continue;
+    recentPaymentIds.add(dedupKey);
+    if (recentPaymentIds.size > 5000) recentPaymentIds.clear();
+
+    newPayments.push(p);
+  }
+
+  newPayments.reverse();
+  for (const payment of newPayments) {
+    const payer = payment.payer || {};
+    const payerName = `${payer.first_name || ''} ${payer.last_name || ''}`.trim() || payer.email || 'Cliente';
+
+    let paymentType = 'Transferencia / Pago';
+    if (payment.operation_type === 'money_transfer' || payment.payment_type_id === 'bank_transfer') {
+      paymentType = 'Transferencia';
+    } else if (payment.payment_type_id === 'account_money') {
+      paymentType = 'Dinero en cuenta / QR';
+    }
+
+    const payload = {
+      id: String(payment.id),
+      amount: Number(payment.transaction_amount || 0),
+      payerName,
+      paymentType
+    };
+
+    if (payload.amount > 0) {
+      pushEventToUser(userId, 'payment', payload);
+      console.log(`[Poll] Enviada alerta $${payload.amount} (${payment.operation_type}/${payment.payment_type_id}) a ${merchant.accountLabel}`);
     }
   }
 }
