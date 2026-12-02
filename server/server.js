@@ -302,14 +302,16 @@ async function handleMercadoPagoWebhook(url, req, res) {
       return;
     }
 
-    // Ignorar pagos de prueba / simulacion y pagos SALIENTES (compras o transferencias hechas por el propio comercio)
+    // Ignorar pagos de prueba / simulacion y pagos SALIENTES (donde la cuenta conectada es quien paga)
     if (payment.live_mode === false) {
       console.log(`[Webhook] Pago ${paymentId} ignorado (live_mode=false)`);
       return;
     }
 
-    if (String(payment.collector_id || '') !== String(userId)) {
-      console.log(`[Webhook] Pago ${paymentId} ignorado (saliente: collector_id=${payment.collector_id}, user_id=${userId})`);
+    const payerId = payment.payer && payment.payer.id ? String(payment.payer.id) : '';
+    const collectorId = payment.collector_id ? String(payment.collector_id) : '';
+    if ((collectorId && collectorId !== String(userId)) || (payerId && payerId === String(userId) && collectorId !== String(userId))) {
+      console.log(`[Webhook] Pago ${paymentId} ignorado (saliente: collector_id=${collectorId}, payer_id=${payerId}, user_id=${userId})`);
       return;
     }
 
@@ -381,7 +383,7 @@ function pushEventToUser(userId, eventName, data) {
 async function pollMerchantPayments(merchant) {
   const userId = String(merchant.userId);
   const accessToken = await getValidAccessToken(merchant);
-  const searchUrl = `https://api.mercadopago.com/v1/payments/search?sort=date_approved&criteria=desc&status=approved&collector.id=${encodeURIComponent(userId)}&limit=10`;
+  const searchUrl = 'https://api.mercadopago.com/v1/payments/search?sort=date_approved&criteria=desc&status=approved&limit=10';
 
   const resp = await fetch(searchUrl, {
     headers: {
@@ -391,6 +393,8 @@ async function pollMerchantPayments(merchant) {
   });
 
   if (!resp.ok) {
+    const errText = await resp.text().catch(() => '');
+    console.error(`[Poll] Error HTTP ${resp.status} para ${merchant.accountLabel}: ${errText.slice(0, 200)}`);
     return;
   }
 
@@ -409,13 +413,21 @@ async function pollMerchantPayments(merchant) {
   const newPayments = [];
   for (const p of results) {
     if (!p || !p.id) continue;
-    if (p.live_mode === false) continue;
-    if (String(p.collector_id || '') !== userId) continue;
 
     const dedupKey = `${userId}:${p.id}`;
     if (recentPaymentIds.has(dedupKey)) continue;
     recentPaymentIds.add(dedupKey);
     if (recentPaymentIds.size > 5000) recentPaymentIds.clear();
+
+    const payerId = p.payer && p.payer.id ? String(p.payer.id) : '';
+    const collectorId = p.collector_id ? String(p.collector_id) : '';
+    console.log(`[Poll] Nuevo movimiento id=${p.id} monto=${p.transaction_amount} op=${p.operation_type} type=${p.payment_type_id} collector=${collectorId} payer=${payerId} user=${userId} live=${p.live_mode}`);
+
+    if (p.live_mode === false) continue;
+    if ((collectorId && collectorId !== userId) || (payerId && payerId === userId && collectorId !== userId)) {
+      console.log(`[Poll] Ignorado por ser saliente (id=${p.id})`);
+      continue;
+    }
 
     newPayments.push(p);
   }
