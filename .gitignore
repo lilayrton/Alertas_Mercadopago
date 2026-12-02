@@ -1,0 +1,9 @@
+# Variables de entorno y secretos
+.env
+server/.env
+
+# Datos locales de sesiones
+server/data/
+
+# Ejecutable compilado (se genera con build.ps1)
+AlertasMP.exe
