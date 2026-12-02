@@ -20,12 +20,17 @@ class ClientStore {
   }
 
   _headers(extra = {}) {
-    return {
+    const h = {
       apikey: this.supabaseKey,
-      Authorization: `Bearer ${this.supabaseKey}`,
       'Content-Type': 'application/json',
       ...extra
     };
+    // Las nuevas Secret Keys (sb_secret_...) se envian solo en 'apikey';
+    // las claves legacy JWT (eyJ...) requieren tambien 'Authorization: Bearer'.
+    if (!this.supabaseKey.startsWith('sb_secret_')) {
+      h.Authorization = `Bearer ${this.supabaseKey}`;
+    }
+    return h;
   }
 
   async _sb(method, query, body) {
