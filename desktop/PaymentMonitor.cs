@@ -78,12 +78,17 @@ namespace AlertasMP
         {
             NotifyStatus("Conectando con Mercado Pago...", false);
             var serializer = new JavaScriptSerializer();
+            string myUserId = await FetchCurrentUserIdAsync(config.AccessToken.Trim(), ct);
 
             while (!ct.IsCancellationRequested)
             {
                 try
                 {
                     string url = "https://api.mercadopago.com/v1/payments/search?sort=date_approved&criteria=desc&status=approved&limit=15";
+                    if (!string.IsNullOrEmpty(myUserId))
+                    {
+                        url += "&collector.id=" + Uri.EscapeDataString(myUserId);
+                    }
                     using (var req = new HttpRequestMessage(HttpMethod.Get, url))
                     {
                         req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", config.AccessToken.Trim());
@@ -272,6 +277,29 @@ namespace AlertasMP
                         break;
                     }
                 }
+            }
+        }
+
+        private async Task<string> FetchCurrentUserIdAsync(string accessToken, CancellationToken ct)
+        {
+            try
+            {
+                using (var req = new HttpRequestMessage(HttpMethod.Get, "https://api.mercadopago.com/users/me"))
+                {
+                    req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+                    using (var resp = await _http.SendAsync(req, ct))
+                    {
+                        if (!resp.IsSuccessStatusCode) return "";
+                        string body = await resp.Content.ReadAsStringAsync();
+                        var serializer = new JavaScriptSerializer();
+                        var dict = serializer.Deserialize<Dictionary<string, object>>(body);
+                        return GetString(dict, "id");
+                    }
+                }
+            }
+            catch
+            {
+                return "";
             }
         }
 

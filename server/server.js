@@ -274,6 +274,17 @@ async function handleMercadoPagoWebhook(url, req, res) {
       return;
     }
 
+    // Ignorar pagos de prueba / simulacion y pagos SALIENTES (compras o transferencias hechas por el propio comercio)
+    if (payment.live_mode === false) {
+      console.log(`[Webhook] Pago ${paymentId} ignorado (live_mode=false)`);
+      return;
+    }
+
+    if (String(payment.collector_id || '') !== String(userId)) {
+      console.log(`[Webhook] Pago ${paymentId} ignorado (saliente: collector_id=${payment.collector_id}, user_id=${userId})`);
+      return;
+    }
+
     const dedupKey = `${userId}:${payment.id}`;
     if (recentPaymentIds.has(dedupKey)) {
       return;

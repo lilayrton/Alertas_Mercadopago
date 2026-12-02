@@ -7,9 +7,8 @@ namespace AlertasMP
 {
     public class AppConfig
     {
-        // Si compilas el .exe para repartir a clientes con tu servidor ya publicado,
-        // cambia esta constante por tu URL publica (ej: "https://tu-app.onrender.com").
-        public const string DefaultServerUrl = "http://localhost:3000";
+        // URL publica de tu mini-servidor en Render
+        public const string DefaultServerUrl = "https://alertas-mercadopago.onrender.com";
 
         // "direct" (Access Token local) o "server" (OAuth + Webhooks via mini-servidor)
         public string Mode { get; set; }
@@ -65,7 +64,7 @@ namespace AlertasMP
                     if (cfg != null)
                     {
                         if (cfg.PollIntervalSeconds < 2) cfg.PollIntervalSeconds = 4;
-                        if (string.IsNullOrWhiteSpace(cfg.ServerUrl)) cfg.ServerUrl = DefaultServerUrl;
+                        if (string.IsNullOrWhiteSpace(cfg.ServerUrl) || cfg.ServerUrl == "http://localhost:3000") cfg.ServerUrl = DefaultServerUrl;
                         if (string.IsNullOrWhiteSpace(cfg.VoiceTemplate)) cfg.VoiceTemplate = "Transferencia de {monto}";
                         if (cfg.Mode != "direct" && cfg.Mode != "server") cfg.Mode = "direct";
                         return cfg;
