@@ -36,11 +36,11 @@ namespace AlertasMP
         private CheckBox _chkStartup;
         private ListView _listPayments;
 
-        // Tab 2: Conectar
-        private TextBox _txtServerUrl;
+        // Tab 2: Mi Cuenta y Conexion
+        private TextBox _txtLicenseKey;
+        private Button _btnVerifyLicense;
+        private Label _lblLicenseInfo;
         private Button _btnOAuthConnect;
-        private TextBox _txtAccessToken;
-        private Button _btnSaveDirect;
         private TextBox _txtVoiceTemplate;
         private Button _btnSaveVoice;
 
@@ -76,21 +76,18 @@ namespace AlertasMP
 
             LoadConfigIntoUI();
 
-            bool hasCredentials = (_config.Mode == "server" && !string.IsNullOrWhiteSpace(_config.SessionToken))
-                               || (_config.Mode == "direct" && !string.IsNullOrWhiteSpace(_config.AccessToken));
-
-            if (hasCredentials)
+            bool hasSession = !string.IsNullOrWhiteSpace(_config.SessionToken);
+            if (hasSession)
             {
                 _monitor.Start(_config);
             }
             else
             {
-                // Primer inicio: llevar directamente a la pestaña de configuracion
                 _tabs.SelectedIndex = 1;
-                UpdateStatusUI("Configurá tu cuenta de Mercado Pago para empezar", StatusGray);
+                UpdateStatusUI("Ingresá tu clave de acceso y conectá Mercado Pago", StatusGray);
             }
 
-            if (startMinimized && hasCredentials)
+            if (startMinimized && hasSession)
             {
                 WindowState = FormWindowState.Minimized;
                 ShowInTaskbar = false;
@@ -100,7 +97,6 @@ namespace AlertasMP
 
         private void BuildUI()
         {
-            // Header
             var header = new Panel
             {
                 Dock = DockStyle.Top,
@@ -130,7 +126,6 @@ namespace AlertasMP
             header.Controls.Add(lblTitle);
             header.Controls.Add(_lblAccount);
 
-            // Status strip below header
             var statusBar = new Panel
             {
                 Dock = DockStyle.Top,
@@ -173,7 +168,6 @@ namespace AlertasMP
             statusBar.Controls.Add(_statusDot);
             statusBar.Controls.Add(_lblStatus);
 
-            // Tabs
             _tabs = new TabControl
             {
                 Dock = DockStyle.Fill,
@@ -181,7 +175,7 @@ namespace AlertasMP
             };
 
             var tabAlerts = new TabPage("  Alertas en vivo  ") { BackColor = Color.FromArgb(246, 248, 250), Padding = new Padding(12) };
-            var tabConfig = new TabPage("  Conectar Mercado Pago  ") { BackColor = Color.FromArgb(246, 248, 250), Padding = new Padding(12), AutoScroll = true };
+            var tabConfig = new TabPage("  Mi Cuenta y Conexión  ") { BackColor = Color.FromArgb(246, 248, 250), Padding = new Padding(12), AutoScroll = true };
 
             BuildAlertsTab(tabAlerts);
             BuildConfigTab(tabConfig);
@@ -216,36 +210,21 @@ namespace AlertasMP
             _btnHideToTray.Location = new Point(327, 12);
             _btnHideToTray.Click += (s, e) => HideToTray();
 
-            _chkVoice = new CheckBox
-            {
-                Text = "Anunciar con voz",
-                AutoSize = true,
-                Location = new Point(14, 58)
-            };
+            _chkVoice = new CheckBox { Text = "Anunciar con voz", AutoSize = true, Location = new Point(14, 58) };
             _chkVoice.CheckedChanged += (s, e) =>
             {
                 _config.VoiceEnabled = _chkVoice.Checked;
                 _config.Save();
             };
 
-            _chkChime = new CheckBox
-            {
-                Text = "Sonido de aviso",
-                AutoSize = true,
-                Location = new Point(155, 58)
-            };
+            _chkChime = new CheckBox { Text = "Sonido de aviso", AutoSize = true, Location = new Point(155, 58) };
             _chkChime.CheckedChanged += (s, e) =>
             {
                 _config.ChimeEnabled = _chkChime.Checked;
                 _config.Save();
             };
 
-            _chkStartup = new CheckBox
-            {
-                Text = "Iniciar con Windows",
-                AutoSize = true,
-                Location = new Point(295, 58)
-            };
+            _chkStartup = new CheckBox { Text = "Iniciar con Windows", AutoSize = true, Location = new Point(295, 58) };
             _chkStartup.CheckedChanged += (s, e) =>
             {
                 try
@@ -296,117 +275,100 @@ namespace AlertasMP
 
         private void BuildConfigTab(TabPage tab)
         {
-            // Card 1: OAuth 1-click (Modo Kiosco)
-            var grpOAuth = new GroupBox
+            // Paso 1: Clave de acceso
+            var grpLicense = new GroupBox
             {
-                Text = "  Opción 1 (Recomendada para clientes): Conexión en 1 clic  ",
+                Text = "  Paso 1: Ingresá tu Clave de Acceso  ",
                 Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(15, 23, 42),
                 Location = new Point(12, 10),
-                Size = new Size(515, 128),
+                Size = new Size(515, 118),
                 BackColor = Color.White
             };
 
-            var lblServer = new Label
+            var lblLicHelp = new Label
             {
-                Text = "Servidor de alertas:",
-                Font = new Font("Segoe UI", 9f),
+                Text = "Pegá la clave que recibiste al contratar el servicio (ej: MP-7K4P-92XF):",
+                Font = new Font("Segoe UI", 8.5f),
+                ForeColor = Color.FromArgb(71, 85, 105),
                 AutoSize = true,
-                Location = new Point(14, 30)
+                Location = new Point(14, 26)
             };
 
-            _txtServerUrl = new TextBox
+            _txtLicenseKey = new TextBox
             {
-                Location = new Point(140, 27),
-                Width = 355,
-                Font = new Font("Segoe UI", 9f)
+                Location = new Point(14, 52),
+                Width = 320,
+                CharacterCasing = CharacterCasing.Upper,
+                Font = new Font("Consolas", 11f, FontStyle.Bold)
             };
 
-            _btnOAuthConnect = CreateButton("Conectar con Mercado Pago", MpBlue, Color.White, 240, 38);
-            _btnOAuthConnect.Location = new Point(14, 68);
+            _btnVerifyLicense = CreateButton("Validar clave", MpDarkBlue, Color.White, 155, 30);
+            _btnVerifyLicense.Location = new Point(345, 51);
+            _btnVerifyLicense.Click += async (s, e) => await VerifyLicenseAsync();
+
+            _lblLicenseInfo = new Label
+            {
+                Text = "",
+                Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+                ForeColor = StatusGreen,
+                AutoSize = true,
+                Location = new Point(14, 88)
+            };
+
+            grpLicense.Controls.Add(lblLicHelp);
+            grpLicense.Controls.Add(_txtLicenseKey);
+            grpLicense.Controls.Add(_btnVerifyLicense);
+            grpLicense.Controls.Add(_lblLicenseInfo);
+
+            // Paso 2: Conectar Mercado Pago
+            var grpOAuth = new GroupBox
+            {
+                Text = "  Paso 2: Conectá tu cuenta de Mercado Pago  ",
+                Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(15, 23, 42),
+                Location = new Point(12, 138),
+                Size = new Size(515, 110),
+                BackColor = Color.White
+            };
+
+            _btnOAuthConnect = CreateButton("Conectar con Mercado Pago", MpBlue, Color.White, 245, 42);
+            _btnOAuthConnect.Location = new Point(14, 34);
             _btnOAuthConnect.Font = new Font("Segoe UI", 10f, FontStyle.Bold);
             _btnOAuthConnect.Click += async (s, e) => await StartOAuthFlowAsync();
 
             var lblOAuthHint = new Label
             {
-                Text = "Abre tu navegador para autorizar\ntu cuenta de forma segura.",
+                Text = "Se abrirá tu navegador para iniciar\nsesión y autorizar de forma segura.",
                 Font = new Font("Segoe UI", 8.5f),
                 ForeColor = Color.FromArgb(100, 116, 139),
                 AutoSize = true,
-                Location = new Point(268, 70)
+                Location = new Point(272, 38)
             };
 
-            grpOAuth.Controls.Add(lblServer);
-            grpOAuth.Controls.Add(_txtServerUrl);
             grpOAuth.Controls.Add(_btnOAuthConnect);
             grpOAuth.Controls.Add(lblOAuthHint);
 
-            // Card 2: Modo Directo (Access Token)
-            var grpDirect = new GroupBox
-            {
-                Text = "  Opción 2 (Sin servidor): Modo Directo con Access Token  ",
-                Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
-                ForeColor = Color.FromArgb(15, 23, 42),
-                Location = new Point(12, 148),
-                Size = new Size(515, 130),
-                BackColor = Color.White
-            };
-
-            var lblDirectHelp = new Label
-            {
-                Text = "Ideal para probar hoy mismo sin servidor: entrá a mercadopago.com.ar/developers/panel,\ncreá una app y pegá tu Access Token de Producción (empieza con APP_USR-).",
-                Font = new Font("Segoe UI", 8.5f),
-                ForeColor = Color.FromArgb(71, 85, 105),
-                AutoSize = true,
-                Location = new Point(14, 24)
-            };
-
-            _txtAccessToken = new TextBox
-            {
-                Location = new Point(14, 62),
-                Width = 340,
-                UseSystemPasswordChar = true,
-                Font = new Font("Segoe UI", 9f)
-            };
-
-            _btnSaveDirect = CreateButton("Guardar y Conectar", MpDarkBlue, Color.White, 138, 28);
-            _btnSaveDirect.Location = new Point(362, 60);
-            _btnSaveDirect.Click += (s, e) => SaveDirectToken();
-
-            var lblInterval = new Label
-            {
-                Text = "Consulta automáticamente cada 4 segundos y avisa solo transferencias nuevas.",
-                Font = new Font("Segoe UI", 8.2f),
-                ForeColor = Color.FromArgb(100, 116, 139),
-                AutoSize = true,
-                Location = new Point(14, 98)
-            };
-
-            grpDirect.Controls.Add(lblDirectHelp);
-            grpDirect.Controls.Add(_txtAccessToken);
-            grpDirect.Controls.Add(_btnSaveDirect);
-            grpDirect.Controls.Add(lblInterval);
-
-            // Card 3: Personalizar mensaje de voz
+            // Paso 3: Personalizar mensaje de voz
             var grpVoice = new GroupBox
             {
-                Text = "  Mensaje de voz  ",
+                Text = "  Mensaje de voz (opcional)  ",
                 Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(15, 23, 42),
-                Location = new Point(12, 288),
-                Size = new Size(515, 72),
+                Location = new Point(12, 258),
+                Size = new Size(515, 82),
                 BackColor = Color.White
             };
 
             _txtVoiceTemplate = new TextBox
             {
-                Location = new Point(14, 30),
-                Width = 340,
-                Font = new Font("Segoe UI", 9f)
+                Location = new Point(14, 34),
+                Width = 320,
+                Font = new Font("Segoe UI", 9.5f)
             };
 
-            _btnSaveVoice = CreateButton("Guardar frase", Color.FromArgb(241, 245, 249), Color.FromArgb(30, 41, 59), 138, 28);
-            _btnSaveVoice.Location = new Point(362, 28);
+            _btnSaveVoice = CreateButton("Guardar y probar", Color.FromArgb(241, 245, 249), Color.FromArgb(30, 41, 59), 155, 30);
+            _btnSaveVoice.Location = new Point(345, 32);
             _btnSaveVoice.Click += (s, e) =>
             {
                 _config.VoiceTemplate = _txtVoiceTemplate.Text.Trim();
@@ -422,8 +384,8 @@ namespace AlertasMP
             grpVoice.Controls.Add(_txtVoiceTemplate);
             grpVoice.Controls.Add(_btnSaveVoice);
 
+            tab.Controls.Add(grpLicense);
             tab.Controls.Add(grpOAuth);
-            tab.Controls.Add(grpDirect);
             tab.Controls.Add(grpVoice);
         }
 
@@ -471,22 +433,31 @@ namespace AlertasMP
             _chkChime.Checked = _config.ChimeEnabled;
             _chkStartup.Checked = AppConfig.IsStartupEnabled();
 
-            _txtServerUrl.Text = _config.ServerUrl;
-            _txtAccessToken.Text = _config.AccessToken;
+            _txtLicenseKey.Text = _config.LicenseKey;
             _txtVoiceTemplate.Text = _config.VoiceTemplate;
+
+            bool hasLicense = !string.IsNullOrWhiteSpace(_config.LicenseKey);
+            _btnOAuthConnect.Enabled = hasLicense;
+            if (hasLicense && !string.IsNullOrWhiteSpace(_config.ClientName))
+            {
+                _lblLicenseInfo.ForeColor = StatusGreen;
+                _lblLicenseInfo.Text = "Licencia activa: " + _config.ClientName;
+            }
 
             UpdateAccountHeader();
         }
 
         private void UpdateAccountHeader()
         {
-            if (_config.Mode == "server" && !string.IsNullOrWhiteSpace(_config.SessionToken))
+            if (!string.IsNullOrWhiteSpace(_config.SessionToken))
             {
-                _lblAccount.Text = "Cuenta vinculada (Tiempo Real): " + (string.IsNullOrWhiteSpace(_config.AccountLabel) ? "Mercado Pago" : _config.AccountLabel);
+                string parts = string.IsNullOrWhiteSpace(_config.ClientName) ? "" : _config.ClientName + " · ";
+                string acc = string.IsNullOrWhiteSpace(_config.AccountLabel) ? "Mercado Pago" : _config.AccountLabel;
+                _lblAccount.Text = parts + "MP: " + acc;
             }
-            else if (_config.Mode == "direct" && !string.IsNullOrWhiteSpace(_config.AccessToken))
+            else if (!string.IsNullOrWhiteSpace(_config.ClientName))
             {
-                _lblAccount.Text = "Modo Directo activo (Access Token local)";
+                _lblAccount.Text = _config.ClientName + " (falta conectar Mercado Pago)";
             }
             else
             {
@@ -494,33 +465,85 @@ namespace AlertasMP
             }
         }
 
+        private async System.Threading.Tasks.Task VerifyLicenseAsync()
+        {
+            string key = _txtLicenseKey.Text.Trim().ToUpperInvariant();
+            if (string.IsNullOrWhiteSpace(key))
+            {
+                MessageBox.Show("Ingresá tu clave de acceso.", "Falta clave", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            _btnVerifyLicense.Enabled = false;
+            _btnVerifyLicense.Text = "Verificando...";
+            _lblLicenseInfo.ForeColor = StatusAmber;
+            _lblLicenseInfo.Text = "Verificando licencia...";
+
+            var res = await OAuthHelper.VerifyLicenseAsync(_config.ServerUrl, key);
+
+            _btnVerifyLicense.Enabled = true;
+            _btnVerifyLicense.Text = "Validar clave";
+
+            if (res.Ok)
+            {
+                _config.LicenseKey = res.LicenseKey;
+                _config.ClientName = res.ClientName;
+                if (!string.IsNullOrWhiteSpace(res.SessionToken))
+                {
+                    _config.SessionToken = res.SessionToken;
+                    _config.AccountLabel = res.AccountLabel;
+                }
+                _config.Save();
+
+                _lblLicenseInfo.ForeColor = StatusGreen;
+                _lblLicenseInfo.Text = "✓ Licencia válida: " + res.ClientName;
+                _btnOAuthConnect.Enabled = true;
+                UpdateAccountHeader();
+
+                if (!string.IsNullOrWhiteSpace(_config.SessionToken))
+                {
+                    _isPaused = false;
+                    UpdatePauseUI();
+                    _monitor.Start(_config);
+                    _tabs.SelectedIndex = 0;
+                    _trayIcon.ShowBalloonTip(3000, "Sesión recuperada", "Tu cuenta de Mercado Pago ya está conectada.", ToolTipIcon.Info);
+                }
+            }
+            else
+            {
+                _lblLicenseInfo.ForeColor = Color.FromArgb(220, 38, 38);
+                _lblLicenseInfo.Text = res.ErrorMessage;
+                _btnOAuthConnect.Enabled = false;
+            }
+        }
+
         private async System.Threading.Tasks.Task StartOAuthFlowAsync()
         {
-            string serverUrl = _txtServerUrl.Text.Trim();
-            if (string.IsNullOrWhiteSpace(serverUrl) || (!serverUrl.StartsWith("http://") && !serverUrl.StartsWith("https://")))
+            string key = _txtLicenseKey.Text.Trim().ToUpperInvariant();
+            if (string.IsNullOrWhiteSpace(key))
             {
-                MessageBox.Show("Ingresá una URL válida del servidor (ej: https://tu-servidor.onrender.com).", "URL inválida", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show("Primero ingresá y validá tu clave de acceso en el Paso 1.", "Falta clave", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
             if (_oauthCts != null) _oauthCts.Cancel();
-            _oauthCts = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+            _oauthCts = new CancellationTokenSource(TimeSpan.FromMinutes(15));
 
             _btnOAuthConnect.Enabled = false;
             _btnOAuthConnect.Text = "Esperando autorización...";
             UpdateStatusUI("Completá el inicio de sesión en tu navegador...", StatusAmber);
 
-            var result = await OAuthHelper.StartBrowserOAuthAsync(serverUrl, _oauthCts.Token);
+            var result = await OAuthHelper.StartBrowserOAuthAsync(_config.ServerUrl, key, _oauthCts.Token);
 
             _btnOAuthConnect.Enabled = true;
             _btnOAuthConnect.Text = "Conectar con Mercado Pago";
 
             if (result.Success)
             {
-                _config.Mode = "server";
-                _config.ServerUrl = serverUrl;
+                _config.LicenseKey = key;
                 _config.SessionToken = result.SessionToken;
                 _config.AccountLabel = result.AccountLabel;
+                if (!string.IsNullOrWhiteSpace(result.ClientName)) _config.ClientName = result.ClientName;
                 _config.Save();
 
                 UpdateAccountHeader();
@@ -536,26 +559,6 @@ namespace AlertasMP
                 UpdateStatusUI("No se pudo conectar: " + result.ErrorMessage, StatusGray);
                 MessageBox.Show("No se pudo completar la conexión con Mercado Pago.\n\nDetalle: " + result.ErrorMessage, "Error de conexión", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
-        }
-
-        private void SaveDirectToken()
-        {
-            string token = _txtAccessToken.Text.Trim();
-            if (string.IsNullOrWhiteSpace(token))
-            {
-                MessageBox.Show("Pegá tu Access Token de Producción de Mercado Pago.", "Falta el token", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
-
-            _config.Mode = "direct";
-            _config.AccessToken = token;
-            _config.Save();
-
-            UpdateAccountHeader();
-            _isPaused = false;
-            UpdatePauseUI();
-            _monitor.Start(_config);
-            _tabs.SelectedIndex = 0;
         }
 
         private void TriggerTestPayment()
@@ -631,7 +634,6 @@ namespace AlertasMP
 
             string amountDisplay = SpeechNotifier.FormatAmountDisplay(ev.Amount);
 
-            // 1. Agregar a la lista visual
             var item = new ListViewItem(ev.Timestamp.ToString("HH:mm:ss"));
             item.SubItems.Add(amountDisplay);
             item.SubItems.Add(string.IsNullOrWhiteSpace(ev.PaymentType) ? "Transferencia" : ev.PaymentType);
@@ -643,10 +645,8 @@ namespace AlertasMP
                 _listPayments.Items.RemoveAt(_listPayments.Items.Count - 1);
             }
 
-            // 2. Sonido y voz
             _notifier.AnnouncePayment(ev.Amount, _config.VoiceTemplate, _config.ChimeEnabled, _config.VoiceEnabled);
 
-            // 3. Notificacion visual de Windows
             string body = "Recibiste " + amountDisplay;
             if (!string.IsNullOrWhiteSpace(ev.PayerName) && ev.PayerName != "Cliente")
             {

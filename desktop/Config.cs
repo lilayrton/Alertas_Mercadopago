@@ -7,33 +7,28 @@ namespace AlertasMP
 {
     public class AppConfig
     {
-        // URL publica de tu mini-servidor en Render
+        // URL publica de tu servidor en Render
         public const string DefaultServerUrl = "https://alertas-mercadopago.onrender.com";
 
-        // "direct" (Access Token local) o "server" (OAuth + Webhooks via mini-servidor)
-        public string Mode { get; set; }
-        public string AccessToken { get; set; }
         public string ServerUrl { get; set; }
+        public string LicenseKey { get; set; }
+        public string ClientName { get; set; }
         public string SessionToken { get; set; }
         public string AccountLabel { get; set; }
-        public int PollIntervalSeconds { get; set; }
         public bool VoiceEnabled { get; set; }
         public bool ChimeEnabled { get; set; }
         public string VoiceTemplate { get; set; }
-        public bool StartMinimized { get; set; }
 
         public AppConfig()
         {
-            Mode = "direct";
-            AccessToken = "";
             ServerUrl = DefaultServerUrl;
+            LicenseKey = "";
+            ClientName = "";
             SessionToken = "";
             AccountLabel = "";
-            PollIntervalSeconds = 4;
             VoiceEnabled = true;
             ChimeEnabled = true;
             VoiceTemplate = "Transferencia de {monto}";
-            StartMinimized = false;
         }
 
         private static string ConfigDir
@@ -63,10 +58,14 @@ namespace AlertasMP
                     var cfg = serializer.Deserialize<AppConfig>(json);
                     if (cfg != null)
                     {
-                        if (cfg.PollIntervalSeconds < 2) cfg.PollIntervalSeconds = 4;
-                        if (string.IsNullOrWhiteSpace(cfg.ServerUrl) || cfg.ServerUrl == "http://localhost:3000") cfg.ServerUrl = DefaultServerUrl;
-                        if (string.IsNullOrWhiteSpace(cfg.VoiceTemplate)) cfg.VoiceTemplate = "Transferencia de {monto}";
-                        if (cfg.Mode != "direct" && cfg.Mode != "server") cfg.Mode = "direct";
+                        if (string.IsNullOrWhiteSpace(cfg.ServerUrl) || cfg.ServerUrl == "http://localhost:3000")
+                            cfg.ServerUrl = DefaultServerUrl;
+                        if (string.IsNullOrWhiteSpace(cfg.VoiceTemplate))
+                            cfg.VoiceTemplate = "Transferencia de {monto}";
+                        if (cfg.LicenseKey == null) cfg.LicenseKey = "";
+                        if (cfg.ClientName == null) cfg.ClientName = "";
+                        if (cfg.SessionToken == null) cfg.SessionToken = "";
+                        if (cfg.AccountLabel == null) cfg.AccountLabel = "";
                         return cfg;
                     }
                 }

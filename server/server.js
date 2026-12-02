@@ -4,6 +4,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { ClientStore, normalizeLicense, isSubscriptionValid } = require('./db');
 
 // Cargar .env local si existe (sin dependencias externas)
 loadDotEnv(path.join(__dirname, '.env'));
@@ -12,48 +13,65 @@ const PORT = Number(process.env.PORT || 3000);
 const PUBLIC_URL = (process.env.PUBLIC_URL || `http://localhost:${PORT}`).replace(/\/+$/, '');
 const MP_CLIENT_ID = process.env.MP_CLIENT_ID || '';
 const MP_CLIENT_SECRET = process.env.MP_CLIENT_SECRET || '';
-const DATA_DIR = path.join(__dirname, 'data');
-const MERCHANTS_FILE = path.join(DATA_DIR, 'merchants.json');
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '';
 
-// Estado en memoria
-const pendingStates = new Map(); // state -> { localPort, createdAt }
-const sseClients = new Map();    // userId (string) -> Set<http.ServerResponse>
+const store = new ClientStore();
+
+// Estado en memoria de conexiones activas
+const pendingStates = new Map(); // state -> { localPort, clientId, createdAt }
+const sseClients = new Map();    // clientId -> Set<{ res, mpUserId }>
 const recentPaymentIds = new Set();
-const seededUsers = new Set();   // userIds cuyo historial inicial ya se cargo para no avisar pagos viejos
-const pollingUsers = new Set();  // evita solapar consultas del mismo userId
-
-let merchants = loadMerchants(); // { [sessionToken]: { sessionToken, userId, accessToken, refreshToken, expiresAt, accountLabel } }
+const seededUsers = new Set();
+const pollingUsers = new Set();
 
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
 
     if (req.method === 'GET' && url.pathname === '/health') {
+      const all = await store.listClients().catch(() => []);
       return sendJson(res, 200, {
         ok: true,
-        merchants: Object.keys(merchants).length,
+        db: store.mode,
+        clients: all.length,
         connectedStreams: countStreams()
       });
     }
 
+    // Panel Admin HTML
+    if (req.method === 'GET' && (url.pathname === '/admin' || url.pathname === '/admin/')) {
+      const html = fs.readFileSync(path.join(__dirname, 'admin.html'), 'utf8');
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      return res.end(html);
+    }
+
+    // API Admin
+    if (url.pathname.startsWith('/api/admin/')) {
+      return await handleAdminApi(url, req, res);
+    }
+
+    // Verificacion de licencia desde la app de escritorio
+    if (req.method === 'POST' && url.pathname === '/api/license/verify') {
+      return await handleLicenseVerify(req, res);
+    }
+
+    // OAuth Mercado Pago (requiere clave de licencia valida)
     if (req.method === 'GET' && url.pathname === '/auth/login') {
-      return handleAuthLogin(url, res);
+      return await handleAuthLogin(url, res);
     }
 
     if (req.method === 'GET' && url.pathname === '/auth/callback') {
       return await handleAuthCallback(url, res);
     }
 
+    // Stream en tiempo real para la PC del kiosco
     if (req.method === 'GET' && url.pathname === '/events') {
-      return handleSseEvents(url, req, res);
+      return await handleSseEvents(url, req, res);
     }
 
+    // Webhook de Mercado Pago
     if (req.method === 'POST' && url.pathname === '/webhook/mercadopago') {
       return await handleMercadoPagoWebhook(url, req, res);
-    }
-
-    if (req.method === 'POST' && url.pathname === '/test-event') {
-      return handleTestEvent(url, res);
     }
 
     sendJson(res, 404, { error: 'Not found' });
@@ -65,54 +83,188 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-// Keepalive SSE cada 25 segundos para evitar cortes por proxies
+// Keepalive SSE cada 25 segundos
 setInterval(() => {
-  for (const clients of sseClients.values()) {
-    for (const res of clients) {
+  for (const entries of sseClients.values()) {
+    for (const entry of entries) {
       try {
-        res.write(': ping\n\n');
+        entry.res.write(': ping\n\n');
       } catch {
-        clients.delete(res);
+        entries.delete(entry);
       }
     }
   }
 }, 25000);
 
-// Respaldo hibrido: cada 3 segundos consulta nuevos pagos para cuentas con SSE activo.
-// Si Mercado Pago no dispara webhook para transferencias por Alias/CVU, esto las detecta igual.
-setInterval(() => {
-  for (const [userId, clients] of sseClients.entries()) {
-    if (!clients || clients.size === 0) continue;
-    if (pollingUsers.has(userId)) continue;
-    const merchant = Object.values(merchants).find((m) => String(m.userId) === String(userId));
-    if (!merchant) continue;
+// Respaldo hibrido cada 3 segundos para cuentas conectadas + chequeo de vencimiento
+setInterval(async () => {
+  for (const [clientId, entries] of sseClients.entries()) {
+    if (!entries || entries.size === 0) continue;
+    if (pollingUsers.has(clientId)) continue;
 
-    pollingUsers.add(userId);
-    pollMerchantPayments(merchant)
-      .catch((err) => console.error(`[Poll] Error user_id=${userId}:`, err.message))
-      .finally(() => pollingUsers.delete(userId));
+    pollingUsers.add(clientId);
+    pollClientById(clientId)
+      .catch((err) => console.error(`[Poll] Error clientId=${clientId}:`, err.message))
+      .finally(() => pollingUsers.delete(clientId));
   }
 }, 3000);
 
-function handleAuthLogin(url, res) {
+async function handleAdminApi(url, req, res) {
+  if (!ADMIN_PASSWORD) {
+    return sendJson(res, 500, { error: 'Falta configurar ADMIN_PASSWORD en las variables de entorno del servidor.' });
+  }
+  const provided = String(req.headers['x-admin-password'] || '');
+  if (!safeEqual(provided, ADMIN_PASSWORD)) {
+    return sendJson(res, 401, { error: 'Contraseña incorrecta.' });
+  }
+
+  // GET /api/admin/clients
+  if (req.method === 'GET' && url.pathname === '/api/admin/clients') {
+    const clients = await store.listClients();
+    const enriched = clients.map((c) => ({
+      id: c.id,
+      name: c.name,
+      notes: c.notes,
+      license_key: c.license_key,
+      status: c.status,
+      expires_at: c.expires_at,
+      mp_user_id: c.mp_user_id,
+      mp_account_label: c.mp_account_label,
+      created_at: c.created_at,
+      online: Boolean(sseClients.get(c.id) && sseClients.get(c.id).size > 0)
+    }));
+    return sendJson(res, 200, { dbMode: store.mode, clients: enriched });
+  }
+
+  // POST /api/admin/clients
+  if (req.method === 'POST' && url.pathname === '/api/admin/clients') {
+    const body = await readJson(req);
+    if (!body.name || !String(body.name).trim()) {
+      return sendJson(res, 400, { error: 'El nombre es obligatorio.' });
+    }
+    const client = await store.createClient({
+      name: body.name,
+      notes: body.notes || '',
+      days: body.days !== undefined ? Number(body.days) : 30
+    });
+    return sendJson(res, 201, { client });
+  }
+
+  // Rutas con :id
+  const match = url.pathname.match(/^\/api\/admin\/clients\/([^/]+)(?:\/(extend|toggle|unlink))?$/);
+  if (!match) {
+    return sendJson(res, 404, { error: 'Ruta admin no encontrada' });
+  }
+
+  const clientId = decodeURIComponent(match[1]);
+  const action = match[2] || '';
+
+  if (req.method === 'DELETE' && !action) {
+    disconnectClient(clientId, 'Tu licencia fue eliminada por el administrador.');
+    await store.deleteClient(clientId);
+    return sendJson(res, 200, { ok: true });
+  }
+
+  const client = await store.getById(clientId);
+  if (!client) {
+    return sendJson(res, 404, { error: 'Cliente no encontrado' });
+  }
+
+  if (req.method === 'POST' && action === 'extend') {
+    const body = await readJson(req);
+    const days = Number(body.days || 30);
+    const baseTime = client.expires_at && Date.parse(client.expires_at) > Date.now()
+      ? Date.parse(client.expires_at)
+      : Date.now();
+    const newExpires = new Date(baseTime + days * 86400000).toISOString();
+    const updated = await store.updateClient(clientId, {
+      status: 'active',
+      expires_at: newExpires
+    });
+    return sendJson(res, 200, { client: updated });
+  }
+
+  if (req.method === 'POST' && action === 'toggle') {
+    const nextStatus = client.status === 'active' ? 'paused' : 'active';
+    const updated = await store.updateClient(clientId, { status: nextStatus });
+    if (nextStatus !== 'active') {
+      disconnectClient(clientId, 'Suscripción pausada por el administrador.');
+    }
+    return sendJson(res, 200, { client: updated });
+  }
+
+  if (req.method === 'POST' && action === 'unlink') {
+    disconnectClient(clientId, 'Se desvinculó la cuenta de Mercado Pago. Volvé a conectarla.');
+    const updated = await store.updateClient(clientId, {
+      session_token: null,
+      mp_user_id: null,
+      mp_account_label: '',
+      mp_access_token: '',
+      mp_refresh_token: '',
+      mp_token_expires_at: 0
+    });
+    return sendJson(res, 200, { client: updated });
+  }
+
+  return sendJson(res, 405, { error: 'Method not allowed' });
+}
+
+async function handleLicenseVerify(req, res) {
+  const body = await readJson(req);
+  const key = normalizeLicense(body.licenseKey);
+  if (!key) {
+    return sendJson(res, 400, { ok: false, error: 'Ingresá tu clave de acceso.' });
+  }
+
+  const client = await store.getByLicenseKey(key);
+  if (!client) {
+    return sendJson(res, 404, { ok: false, error: 'Clave de acceso no válida.' });
+  }
+
+  const check = isSubscriptionValid(client);
+  if (!check.valid) {
+    return sendJson(res, 403, { ok: false, error: check.reason });
+  }
+
+  return sendJson(res, 200, {
+    ok: true,
+    clientName: client.name,
+    licenseKey: client.license_key,
+    expiresAt: client.expires_at,
+    sessionToken: client.session_token || '',
+    accountLabel: client.mp_account_label || ''
+  });
+}
+
+async function handleAuthLogin(url, res) {
   if (!MP_CLIENT_ID || !MP_CLIENT_SECRET) {
-    return sendHtml(
-      res,
-      500,
-      'Falta configurar MP_CLIENT_ID y MP_CLIENT_SECRET en el servidor.'
-    );
+    return sendHtml(res, 500, 'Falta configurar MP_CLIENT_ID y MP_CLIENT_SECRET en el servidor.');
   }
 
   const localPort = Number(url.searchParams.get('local_port') || 0);
+  const licenseKey = normalizeLicense(url.searchParams.get('license'));
+
   if (!localPort || localPort < 1024 || localPort > 65535) {
     return sendHtml(res, 400, 'Parámetro local_port inválido.');
   }
 
-  const state = crypto.randomBytes(16).toString('hex');
-  pendingStates.set(state, { localPort, createdAt: Date.now() });
+  if (!licenseKey) {
+    return sendHtml(res, 400, 'Falta la clave de acceso. Ingresá tu clave en la aplicación primero.');
+  }
 
-  // Limpiar states viejos (> 10 min)
-  const cutoff = Date.now() - 10 * 60 * 1000;
+  const client = await store.getByLicenseKey(licenseKey);
+  const check = isSubscriptionValid(client);
+  if (!check.valid) {
+    const localCallback = new URL(`http://127.0.0.1:${localPort}/`);
+    localCallback.searchParams.set('error', check.reason);
+    res.writeHead(302, { Location: localCallback.toString() });
+    return res.end();
+  }
+
+  const state = crypto.randomBytes(16).toString('hex');
+  pendingStates.set(state, { localPort, clientId: client.id, createdAt: Date.now() });
+
+  const cutoff = Date.now() - 20 * 60 * 1000;
   for (const [k, v] of pendingStates.entries()) {
     if (v.createdAt < cutoff) pendingStates.delete(k);
   }
@@ -150,12 +302,15 @@ async function handleAuthCallback(url, res) {
   }
 
   try {
+    const client = await store.getById(pending.clientId);
+    const check = isSubscriptionValid(client);
+    if (!check.valid) {
+      throw new Error(check.reason);
+    }
+
     const tokenResp = await fetch('https://api.mercadopago.com/oauth/token', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json'
-      },
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify({
         client_id: MP_CLIENT_ID,
         client_secret: MP_CLIENT_SECRET,
@@ -170,8 +325,8 @@ async function handleAuthCallback(url, res) {
       throw new Error(tokenData.message || 'No se pudo obtener el token de Mercado Pago');
     }
 
-    const userId = String(tokenData.user_id || '');
-    let accountLabel = userId ? `Cuenta #${userId}` : 'Mercado Pago';
+    const mpUserId = String(tokenData.user_id || '');
+    let accountLabel = mpUserId ? `Cuenta #${mpUserId}` : 'Mercado Pago';
 
     try {
       const meResp = await fetch('https://api.mercadopago.com/users/me', {
@@ -185,22 +340,21 @@ async function handleAuthCallback(url, res) {
       // No es critico si falla /users/me
     }
 
-    // Reutilizar sessionToken si el mismo userId ya estaba registrado
-    let existingSession = Object.keys(merchants).find((s) => merchants[s].userId === userId);
-    const sessionToken = existingSession || crypto.randomBytes(24).toString('hex');
+    const sessionToken = client.session_token || crypto.randomBytes(24).toString('hex');
+    await store.updateClient(client.id, {
+      session_token: sessionToken,
+      mp_user_id: mpUserId,
+      mp_account_label: accountLabel,
+      mp_access_token: tokenData.access_token,
+      mp_refresh_token: tokenData.refresh_token || '',
+      mp_token_expires_at: Date.now() + Number(tokenData.expires_in || 15552000) * 1000
+    });
 
-    merchants[sessionToken] = {
-      sessionToken,
-      userId,
-      accessToken: tokenData.access_token,
-      refreshToken: tokenData.refresh_token || '',
-      expiresAt: Date.now() + Number(tokenData.expires_in || 15552000) * 1000,
-      accountLabel
-    };
-    saveMerchants(merchants);
+    seededUsers.delete(client.id);
 
     localCallback.searchParams.set('session', sessionToken);
     localCallback.searchParams.set('account', accountLabel);
+    localCallback.searchParams.set('client', client.name);
     res.writeHead(302, { Location: localCallback.toString() });
     res.end();
   } catch (err) {
@@ -210,12 +364,17 @@ async function handleAuthCallback(url, res) {
   }
 }
 
-function handleSseEvents(url, req, res) {
+async function handleSseEvents(url, req, res) {
   const sessionToken = url.searchParams.get('session') || '';
-  const merchant = merchants[sessionToken];
+  const client = await store.getBySessionToken(sessionToken);
 
-  if (!merchant) {
-    return sendJson(res, 401, { error: 'Sesión inválida' });
+  if (!client || !client.mp_access_token) {
+    return sendJson(res, 401, { error: 'Sesión inválida o cuenta no vinculada.' });
+  }
+
+  const check = isSubscriptionValid(client);
+  if (!check.valid) {
+    return sendJson(res, 403, { error: check.reason });
   }
 
   res.writeHead(200, {
@@ -225,31 +384,30 @@ function handleSseEvents(url, req, res) {
     'X-Accel-Buffering': 'no'
   });
 
-  res.write(`event: connected\ndata: ${JSON.stringify({ account: merchant.accountLabel })}\n\n`);
+  res.write(`event: connected\ndata: ${JSON.stringify({ account: client.mp_account_label, clientName: client.name })}\n\n`);
 
-  const userId = String(merchant.userId);
-  if (!sseClients.has(userId)) {
-    sseClients.set(userId, new Set());
+  const entry = { res, mpUserId: String(client.mp_user_id || '') };
+  if (!sseClients.has(client.id)) {
+    sseClients.set(client.id, new Set());
   }
-  sseClients.get(userId).add(res);
+  sseClients.get(client.id).add(entry);
 
-  console.log(`[SSE] Conectado: ${merchant.accountLabel} (user_id=${userId})`);
+  console.log(`[SSE] Conectado: ${client.name} (${client.mp_account_label}, mp_user_id=${client.mp_user_id})`);
 
-  // Si es la primera conexion de este usuario, sembrar IDs recientes de inmediato
-  if (!seededUsers.has(userId) && !pollingUsers.has(userId)) {
-    pollingUsers.add(userId);
-    pollMerchantPayments(merchant)
-      .catch((err) => console.error(`[Poll-Init] Error user_id=${userId}:`, err.message))
-      .finally(() => pollingUsers.delete(userId));
+  if (!seededUsers.has(client.id) && !pollingUsers.has(client.id)) {
+    pollingUsers.add(client.id);
+    pollClientById(client.id)
+      .catch((err) => console.error(`[Poll-Init] Error clientId=${client.id}:`, err.message))
+      .finally(() => pollingUsers.delete(client.id));
   }
 
   req.on('close', () => {
-    const set = sseClients.get(userId);
+    const set = sseClients.get(client.id);
     if (set) {
-      set.delete(res);
-      if (set.size === 0) sseClients.delete(userId);
+      set.delete(entry);
+      if (set.size === 0) sseClients.delete(client.id);
     }
-    console.log(`[SSE] Desconectado: ${merchant.accountLabel}`);
+    console.log(`[SSE] Desconectado: ${client.name}`);
   });
 }
 
@@ -262,9 +420,7 @@ async function handleMercadoPagoWebhook(url, req, res) {
     body = {};
   }
 
-  // Responder 200 inmediatamente a Mercado Pago
   sendJson(res, 200, { received: true });
-
   console.log(`[Webhook RAW] query=${url.search} body=${rawBody.slice(0, 300)}`);
 
   const topic = body.type || body.topic || url.searchParams.get('type') || url.searchParams.get('topic');
@@ -274,115 +430,46 @@ async function handleMercadoPagoWebhook(url, req, res) {
     url.searchParams.get('id') ||
     ''
   );
-  const userId = String(body.user_id || '');
+  const mpUserId = String(body.user_id || '');
 
-  if (topic !== 'payment' || !paymentId) {
+  if (topic !== 'payment' || !paymentId || !mpUserId) {
     return;
   }
 
-  const merchant = Object.values(merchants).find((m) => String(m.userId) === userId);
-  if (!merchant) {
-    console.log(`[Webhook] Pago ${paymentId} ignorado: user_id=${userId} no registrado.`);
-    return;
-  }
+  const matchedClients = await store.getByMpUserId(mpUserId);
+  for (const client of matchedClients) {
+    const check = isSubscriptionValid(client);
+    if (!check.valid || !client.mp_access_token) continue;
 
-  try {
-    const accessToken = await getValidAccessToken(merchant);
-    const payResp = await fetch(`https://api.mercadopago.com/v1/payments/${encodeURIComponent(paymentId)}`, {
-      headers: { Authorization: `Bearer ${accessToken}` }
-    });
-
-    if (!payResp.ok) {
-      console.error(`[Webhook] Error consultando pago ${paymentId}: HTTP ${payResp.status}`);
-      return;
-    }
-
-    const payment = await payResp.json();
-    if (payment.status !== 'approved') {
-      return;
-    }
-
-    // Ignorar pagos de prueba / simulacion y pagos SALIENTES (donde la cuenta conectada es quien paga)
-    if (payment.live_mode === false) {
-      console.log(`[Webhook] Pago ${paymentId} ignorado (live_mode=false)`);
-      return;
-    }
-
-    const payerId = payment.payer && payment.payer.id ? String(payment.payer.id) : '';
-    const collectorId = payment.collector_id ? String(payment.collector_id) : '';
-    if ((collectorId && collectorId !== String(userId)) || (payerId && payerId === String(userId) && collectorId !== String(userId))) {
-      console.log(`[Webhook] Pago ${paymentId} ignorado (saliente: collector_id=${collectorId}, payer_id=${payerId}, user_id=${userId})`);
-      return;
-    }
-
-    const dedupKey = `${userId}:${payment.id}`;
-    if (recentPaymentIds.has(dedupKey)) {
-      return;
-    }
-    recentPaymentIds.add(dedupKey);
-    if (recentPaymentIds.size > 5000) {
-      recentPaymentIds.clear();
-    }
-
-    const payer = payment.payer || {};
-    const payerName = `${payer.first_name || ''} ${payer.last_name || ''}`.trim() || payer.email || 'Cliente';
-
-    let paymentType = 'Transferencia / Pago';
-    if (payment.operation_type === 'money_transfer' || payment.payment_type_id === 'bank_transfer') {
-      paymentType = 'Transferencia';
-    } else if (payment.payment_type_id === 'account_money') {
-      paymentType = 'Dinero en cuenta / QR';
-    }
-
-    const payload = {
-      id: String(payment.id),
-      amount: Number(payment.transaction_amount || 0),
-      payerName,
-      paymentType
-    };
-
-    pushEventToUser(userId, 'payment', payload);
-    console.log(`[Webhook] Enviada alerta $${payload.amount} a ${merchant.accountLabel}`);
-  } catch (err) {
-    console.error('[Webhook] Error procesando pago:', err.message);
-  }
-}
-
-function handleTestEvent(url, res) {
-  const sessionToken = url.searchParams.get('session') || '';
-  const amount = Number(url.searchParams.get('amount') || 2000);
-  const merchant = merchants[sessionToken];
-  if (!merchant) {
-    return sendJson(res, 404, { error: 'Sesión no encontrada' });
-  }
-
-  pushEventToUser(String(merchant.userId), 'payment', {
-    id: `TEST-${Date.now()}`,
-    amount,
-    payerName: 'Prueba servidor',
-    paymentType: 'Transferencia'
-  });
-
-  sendJson(res, 200, { sent: true, amount });
-}
-
-function pushEventToUser(userId, eventName, data) {
-  const clients = sseClients.get(String(userId));
-  if (!clients || clients.size === 0) return;
-
-  const message = `event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`;
-  for (const res of clients) {
     try {
-      res.write(message);
-    } catch {
-      clients.delete(res);
+      const accessToken = await getValidAccessToken(client);
+      const payResp = await fetch(`https://api.mercadopago.com/v1/payments/${encodeURIComponent(paymentId)}`, {
+        headers: { Authorization: `Bearer ${accessToken}` }
+      });
+      if (!payResp.ok) continue;
+
+      const payment = await payResp.json();
+      emitIfIncomingApproved(client, payment, 'Webhook');
+    } catch (err) {
+      console.error(`[Webhook] Error procesando pago ${paymentId}:`, err.message);
     }
   }
 }
 
-async function pollMerchantPayments(merchant) {
-  const userId = String(merchant.userId);
-  const accessToken = await getValidAccessToken(merchant);
+async function pollClientById(clientId) {
+  const client = await store.getById(clientId);
+  if (!client || !client.mp_access_token) {
+    disconnectClient(clientId, 'Cuenta desvinculada.');
+    return;
+  }
+
+  const check = isSubscriptionValid(client);
+  if (!check.valid) {
+    disconnectClient(clientId, check.reason);
+    return;
+  }
+
+  const accessToken = await getValidAccessToken(client);
   const searchUrl = 'https://api.mercadopago.com/v1/payments/search?sort=date_approved&criteria=desc&status=approved&limit=10';
 
   const resp = await fetch(searchUrl, {
@@ -394,73 +481,100 @@ async function pollMerchantPayments(merchant) {
 
   if (!resp.ok) {
     const errText = await resp.text().catch(() => '');
-    console.error(`[Poll] Error HTTP ${resp.status} para ${merchant.accountLabel}: ${errText.slice(0, 200)}`);
+    console.error(`[Poll] HTTP ${resp.status} para ${client.name}: ${errText.slice(0, 180)}`);
     return;
   }
 
   const data = await resp.json();
   const results = Array.isArray(data.results) ? data.results : [];
 
-  if (!seededUsers.has(userId)) {
+  if (!seededUsers.has(client.id)) {
     for (const p of results) {
-      if (p && p.id) recentPaymentIds.add(`${userId}:${p.id}`);
+      if (p && p.id) recentPaymentIds.add(`${client.id}:${p.id}`);
     }
-    seededUsers.add(userId);
-    console.log(`[Poll] Historial inicial cargado para ${merchant.accountLabel} (${results.length} pagos previos ignorados)`);
+    seededUsers.add(client.id);
+    console.log(`[Poll] Historial inicial cargado para ${client.name} (${results.length} pagos previos ignorados)`);
     return;
   }
 
-  const newPayments = [];
-  for (const p of results) {
-    if (!p || !p.id) continue;
+  const reversed = [...results].reverse();
+  for (const payment of reversed) {
+    emitIfIncomingApproved(client, payment, 'Poll');
+  }
+}
 
-    const dedupKey = `${userId}:${p.id}`;
-    if (recentPaymentIds.has(dedupKey)) continue;
-    recentPaymentIds.add(dedupKey);
-    if (recentPaymentIds.size > 5000) recentPaymentIds.clear();
+function emitIfIncomingApproved(client, payment, source) {
+  if (!payment || !payment.id || payment.status !== 'approved') return;
 
-    const payerId = p.payer && p.payer.id ? String(p.payer.id) : '';
-    const collectorId = p.collector_id ? String(p.collector_id) : '';
-    console.log(`[Poll] Nuevo movimiento id=${p.id} monto=${p.transaction_amount} op=${p.operation_type} type=${p.payment_type_id} collector=${collectorId} payer=${payerId} user=${userId} live=${p.live_mode}`);
+  const dedupKey = `${client.id}:${payment.id}`;
+  if (recentPaymentIds.has(dedupKey)) return;
+  recentPaymentIds.add(dedupKey);
+  if (recentPaymentIds.size > 5000) recentPaymentIds.clear();
 
-    if (p.live_mode === false) continue;
-    if ((collectorId && collectorId !== userId) || (payerId && payerId === userId && collectorId !== userId)) {
-      console.log(`[Poll] Ignorado por ser saliente (id=${p.id})`);
-      continue;
-    }
+  const mpUserId = String(client.mp_user_id || '');
+  const payerId = payment.payer && payment.payer.id ? String(payment.payer.id) : '';
+  const collectorId = payment.collector_id ? String(payment.collector_id) : '';
 
-    newPayments.push(p);
+  if (payment.live_mode === false) return;
+  if ((collectorId && collectorId !== mpUserId) || (payerId && payerId === mpUserId && collectorId !== mpUserId)) {
+    console.log(`[${source}] Ignorado saliente id=${payment.id} (${client.name})`);
+    return;
   }
 
-  newPayments.reverse();
-  for (const payment of newPayments) {
-    const payer = payment.payer || {};
-    const payerName = `${payer.first_name || ''} ${payer.last_name || ''}`.trim() || payer.email || 'Cliente';
+  const payer = payment.payer || {};
+  const payerName = `${payer.first_name || ''} ${payer.last_name || ''}`.trim() || payer.email || 'Cliente';
 
-    let paymentType = 'Transferencia / Pago';
-    if (payment.operation_type === 'money_transfer' || payment.payment_type_id === 'bank_transfer') {
-      paymentType = 'Transferencia';
-    } else if (payment.payment_type_id === 'account_money') {
-      paymentType = 'Dinero en cuenta / QR';
-    }
+  let paymentType = 'Transferencia / Pago';
+  if (payment.operation_type === 'money_transfer' || payment.payment_type_id === 'bank_transfer') {
+    paymentType = 'Transferencia';
+  } else if (payment.payment_type_id === 'account_money') {
+    paymentType = 'Dinero en cuenta / QR';
+  }
 
-    const payload = {
-      id: String(payment.id),
-      amount: Number(payment.transaction_amount || 0),
-      payerName,
-      paymentType
-    };
+  const payload = {
+    id: String(payment.id),
+    amount: Number(payment.transaction_amount || 0),
+    payerName,
+    paymentType
+  };
 
-    if (payload.amount > 0) {
-      pushEventToUser(userId, 'payment', payload);
-      console.log(`[Poll] Enviada alerta $${payload.amount} (${payment.operation_type}/${payment.payment_type_id}) a ${merchant.accountLabel}`);
+  if (payload.amount > 0) {
+    pushEventToClient(client.id, 'payment', payload);
+    console.log(`[${source}] Alerta $${payload.amount} enviada a ${client.name} (${client.mp_account_label})`);
+  }
+}
+
+function pushEventToClient(clientId, eventName, data) {
+  const entries = sseClients.get(clientId);
+  if (!entries || entries.size === 0) return;
+
+  const message = `event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`;
+  for (const entry of entries) {
+    try {
+      entry.res.write(message);
+    } catch {
+      entries.delete(entry);
     }
   }
 }
 
-async function getValidAccessToken(merchant) {
-  // Refrescar si vence en menos de 1 dia
-  if (merchant.refreshToken && merchant.expiresAt && Date.now() > merchant.expiresAt - 86400000) {
+function disconnectClient(clientId, reason) {
+  const entries = sseClients.get(clientId);
+  if (!entries) return;
+  const msg = `event: revoked\ndata: ${JSON.stringify({ reason: reason || 'Suscripción inactiva' })}\n\n`;
+  for (const entry of entries) {
+    try {
+      entry.res.write(msg);
+      entry.res.end();
+    } catch {
+      // ignore
+    }
+  }
+  sseClients.delete(clientId);
+}
+
+async function getValidAccessToken(client) {
+  if (client.mp_refresh_token && client.mp_token_expires_at && Date.now() > Number(client.mp_token_expires_at) - 86400000) {
     const resp = await fetch('https://api.mercadopago.com/oauth/token', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
@@ -468,42 +582,35 @@ async function getValidAccessToken(merchant) {
         client_id: MP_CLIENT_ID,
         client_secret: MP_CLIENT_SECRET,
         grant_type: 'refresh_token',
-        refresh_token: merchant.refreshToken
+        refresh_token: client.mp_refresh_token
       })
     });
     if (resp.ok) {
       const data = await resp.json();
       if (data.access_token) {
-        merchant.accessToken = data.access_token;
-        if (data.refresh_token) merchant.refreshToken = data.refresh_token;
-        merchant.expiresAt = Date.now() + Number(data.expires_in || 15552000) * 1000;
-        saveMerchants(merchants);
+        await store.updateClient(client.id, {
+          mp_access_token: data.access_token,
+          mp_refresh_token: data.refresh_token || client.mp_refresh_token,
+          mp_token_expires_at: Date.now() + Number(data.expires_in || 15552000) * 1000
+        });
+        return data.access_token;
       }
     }
   }
-  return merchant.accessToken;
-}
-
-function loadMerchants() {
-  try {
-    if (fs.existsSync(MERCHANTS_FILE)) {
-      return JSON.parse(fs.readFileSync(MERCHANTS_FILE, 'utf8'));
-    }
-  } catch (err) {
-    console.error('[Storage] No se pudo leer merchants.json:', err.message);
-  }
-  return {};
-}
-
-function saveMerchants(data) {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  fs.writeFileSync(MERCHANTS_FILE, JSON.stringify(data, null, 2), 'utf8');
+  return client.mp_access_token;
 }
 
 function countStreams() {
   let n = 0;
   for (const set of sseClients.values()) n += set.size;
   return n;
+}
+
+function safeEqual(a, b) {
+  const ba = Buffer.from(a);
+  const bb = Buffer.from(b);
+  if (ba.length !== bb.length) return false;
+  return crypto.timingSafeEqual(ba, bb);
 }
 
 function readBody(req) {
@@ -513,6 +620,16 @@ function readBody(req) {
     req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
     req.on('error', reject);
   });
+}
+
+async function readJson(req) {
+  const raw = await readBody(req);
+  if (!raw) return {};
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return {};
+  }
 }
 
 function sendJson(res, status, obj) {
@@ -544,5 +661,5 @@ function loadDotEnv(filePath) {
 }
 
 server.listen(PORT, () => {
-  console.log(`Servidor de Alertas Mercado Pago escuchando en ${PUBLIC_URL} (puerto ${PORT})`);
+  console.log(`Servidor de Alertas Mercado Pago escuchando en ${PUBLIC_URL} (puerto ${PORT}, DB: ${store.mode})`);
 });

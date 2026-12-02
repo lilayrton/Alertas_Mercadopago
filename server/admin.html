@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Panel Admin - Alertas Mercado Pago</title>
+  <style>
+    :root {
+      --blue: #009ee3;
+      --blue-dark: #0077b3;
+      --bg: #f4f6f9;
+      --card: #ffffff;
+      --text: #1e293b;
+      --muted: #64748b;
+      --border: #e2e8f0;
+      --green: #00a650;
+      --amber: #d97706;
+      --red: #dc2626;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    header {
+      background: var(--blue);
+      color: #fff;
+      padding: 16px 24px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    header h1 { margin: 0; font-size: 20px; }
+    .badge-db {
+      background: rgba(255,255,255,0.2);
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+    }
+    .container { max-width: 1080px; margin: 24px auto; padding: 0 16px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 20px;
+      margin-bottom: 20px;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.04);
+    }
+    .login-box { max-width: 380px; margin: 70px auto; text-align: center; }
+    h2 { margin: 0 0 14px; font-size: 17px; }
+    .form-row {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      align-items: flex-end;
+    }
+    .field { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 150px; }
+    .field label { font-size: 12px; color: var(--muted); font-weight: 600; }
+    input {
+      padding: 9px 11px;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      font-size: 14px;
+    }
+    button {
+      padding: 9px 14px;
+      border: none;
+      border-radius: 6px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-primary { background: var(--blue); color: #fff; }
+    .btn-primary:hover { background: var(--blue-dark); }
+    .btn-sm { padding: 5px 9px; font-size: 12px; }
+    .btn-green { background: #e6f7ee; color: var(--green); }
+    .btn-amber { background: #fef3c7; color: var(--amber); }
+    .btn-gray { background: #f1f5f9; color: #334155; }
+    .btn-red { background: #fee2e2; color: var(--red); }
+    table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+    th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+    th { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.03em; }
+    .key-pill {
+      font-family: Consolas, monospace;
+      background: #f1f5f9;
+      padding: 4px 8px;
+      border-radius: 5px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      cursor: pointer;
+    }
+    .status-pill {
+      display: inline-block;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .st-active { background: #dcfce7; color: #166534; }
+    .st-paused { background: #fef3c7; color: #92400e; }
+    .st-expired { background: #fee2e2; color: #991b1b; }
+    .online-dot {
+      display: inline-block;
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      margin-right: 5px;
+    }
+    .dot-on { background: var(--green); }
+    .dot-off { background: #cbd5e1; }
+    .actions { display: flex; gap: 5px; flex-wrap: wrap; }
+    .table-wrap { overflow-x: auto; }
+    .msg { font-size: 13px; margin-top: 10px; color: var(--red); }
+    .hidden { display: none; }
+    .stats { display: flex; gap: 16px; flex-wrap: wrap; margin-bottom: 16px; }
+    .stat { background: #f8fafc; border: 1px solid var(--border); border-radius: 8px; padding: 10px 16px; min-width: 130px; }
+    .stat b { display: block; font-size: 20px; }
+    .stat span { font-size: 12px; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Alertas Mercado Pago — Panel de Clientes</h1>
+    <div style="display:flex;align-items:center;gap:10px;">
+      <span id="dbBadge" class="badge-db">Cargando...</span>
+      <button id="btnLogout" class="btn-gray btn-sm hidden" onclick="logout()">Cerrar sesión</button>
+    </div>
+  </header>
+
+  <div id="loginView" class="container">
+    <div class="card login-box">
+      <h2>Ingresar al Panel Admin</h2>
+      <div class="field" style="margin-bottom:12px;">
+        <input id="adminPass" type="password" placeholder="Contraseña de administrador" onkeydown="if(event.key==='Enter')login()" />
+      </div>
+      <button class="btn-primary" style="width:100%;" onclick="login()">Entrar</button>
+      <div id="loginErr" class="msg"></div>
+    </div>
+  </div>
+
+  <div id="appView" class="container hidden">
+    <div class="card">
+      <h2>Crear nuevo cliente / licencia</h2>
+      <div class="form-row">
+        <div class="field">
+          <label>Nombre del comercio / kiosco</label>
+          <input id="newName" type="text" placeholder="Ej: Kiosco Don Pepe" />
+        </div>
+        <div class="field">
+          <label>WhatsApp / Nota (opcional)</label>
+          <input id="newNotes" type="text" placeholder="Ej: 11-5555-4444" />
+        </div>
+        <div class="field" style="max-width:130px;">
+          <label>Días iniciales</label>
+          <input id="newDays" type="number" value="30" min="0" />
+        </div>
+        <button class="btn-primary" onclick="createClient()">+ Crear licencia</button>
+      </div>
+      <div id="createMsg" class="msg" style="color:var(--green);"></div>
+    </div>
+
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+        <h2 style="margin:0;">Clientes registrados</h2>
+        <button class="btn-gray btn-sm" onclick="loadClients()">Actualizar</button>
+      </div>
+
+      <div class="stats">
+        <div class="stat"><b id="stTotal">0</b><span>Total clientes</span></div>
+        <div class="stat"><b id="stActive">0</b><span>Activos</span></div>
+        <div class="stat"><b id="stOnline">0</b><span>Conectados ahora</span></div>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Cliente</th>
+              <th>Clave de acceso</th>
+              <th>Mercado Pago</th>
+              <th>Estado</th>
+              <th>Vencimiento</th>
+              <th>Acciones</th>
+            </tr>
+          </thead>
+          <tbody id="clientsBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let adminPassword = sessionStorage.getItem('mp_admin_pass') || '';
+
+    async function api(path, opts = {}) {
+      const headers = { 'x-admin-password': adminPassword, ...(opts.headers || {}) };
+      if (opts.body) headers['Content-Type'] = 'application/json';
+      const resp = await fetch(path, { ...opts, headers });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.error || ('Error HTTP ' + resp.status));
+      return data;
+    }
+
+    async function login() {
+      const input = document.getElementById('adminPass').value.trim();
+      if (!input) return;
+      adminPassword = input;
+      document.getElementById('loginErr').textContent = '';
+      try {
+        await loadClients();
+        sessionStorage.setItem('mp_admin_pass', adminPassword);
+        document.getElementById('loginView').classList.add('hidden');
+        document.getElementById('appView').classList.remove('hidden');
+        document.getElementById('btnLogout').classList.remove('hidden');
+      } catch (err) {
+        adminPassword = '';
+        document.getElementById('loginErr').textContent = err.message;
+      }
+    }
+
+    function logout() {
+      sessionStorage.removeItem('mp_admin_pass');
+      adminPassword = '';
+      location.reload();
+    }
+
+    async function loadClients() {
+      const data = await api('/api/admin/clients');
+      document.getElementById('dbBadge').textContent = 'DB: ' + data.dbMode;
+      const list = data.clients || [];
+
+      let activeCount = 0;
+      let onlineCount = 0;
+      const now = Date.now();
+
+      const tbody = document.getElementById('clientsBody');
+      tbody.innerHTML = '';
+
+      for (const c of list) {
+        const isExpired = c.expires_at && Date.parse(c.expires_at) < now;
+        const isActive = c.status === 'active' && !isExpired;
+        if (isActive) activeCount++;
+        if (c.online) onlineCount++;
+
+        const statusBadge = c.status !== 'active'
+          ? '<span class="status-pill st-paused">Pausada</span>'
+          : isExpired
+            ? '<span class="status-pill st-expired">Vencida</span>'
+            : '<span class="status-pill st-active">Activa</span>';
+
+        const expText = c.expires_at
+          ? new Date(c.expires_at).toLocaleDateString('es-AR')
+          : 'Sin vencimiento';
+
+        const mpText = c.mp_account_label
+          ? `<span class="online-dot ${c.online ? 'dot-on' : 'dot-off'}"></span>${esc(c.mp_account_label)}`
+          : '<span style="color:var(--muted);">Sin vincular</span>';
+
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <td><b>${esc(c.name)}</b><br><span style="font-size:12px;color:var(--muted);">${esc(c.notes || '')}</span></td>
+          <td><span class="key-pill" title="Clic para copiar" onclick="copyKey('${esc(c.license_key)}')">${esc(c.license_key)}</span></td>
+          <td>${mpText}</td>
+          <td>${statusBadge}</td>
+          <td>${expText}</td>
+          <td>
+            <div class="actions">
+              <button class="btn-green btn-sm" onclick="extendClient('${c.id}', 30)">+30 días</button>
+              <button class="btn-amber btn-sm" onclick="toggleClient('${c.id}')">${c.status === 'active' ? 'Pausar' : 'Activar'}</button>
+              ${c.mp_user_id ? `<button class="btn-gray btn-sm" onclick="unlinkClient('${c.id}')">Desvincular MP</button>` : ''}
+              <button class="btn-red btn-sm" onclick="deleteClient('${c.id}', '${esc(c.name)}')">Borrar</button>
+            </div>
+          </td>
+        `;
+        tbody.appendChild(tr);
+      }
+
+      document.getElementById('stTotal').textContent = list.length;
+      document.getElementById('stActive').textContent = activeCount;
+      document.getElementById('stOnline').textContent = onlineCount;
+    }
+
+    async function createClient() {
+      const name = document.getElementById('newName').value.trim();
+      const notes = document.getElementById('newNotes').value.trim();
+      const days = Number(document.getElementById('newDays').value || 30);
+      if (!name) return alert('Ingresá el nombre del kiosco o cliente.');
+
+      const msgEl = document.getElementById('createMsg');
+      msgEl.textContent = '';
+      try {
+        const res = await api('/api/admin/clients', {
+          method: 'POST',
+          body: JSON.stringify({ name, notes, days })
+        });
+        document.getElementById('newName').value = '';
+        document.getElementById('newNotes').value = '';
+        msgEl.textContent = `Creado: ${res.client.name} — Clave: ${res.client.license_key} (clic en la clave para copiar)`;
+        await loadClients();
+      } catch (err) {
+        alert(err.message);
+      }
+    }
+
+    async function extendClient(id, days) {
+      await api(`/api/admin/clients/${id}/extend`, { method: 'POST', body: JSON.stringify({ days }) });
+      await loadClients();
+    }
+
+    async function toggleClient(id) {
+      await api(`/api/admin/clients/${id}/toggle`, { method: 'POST' });
+      await loadClients();
+    }
+
+    async function unlinkClient(id) {
+      if (!confirm('¿Desvincular la cuenta de Mercado Pago de este cliente?')) return;
+      await api(`/api/admin/clients/${id}/unlink`, { method: 'POST' });
+      await loadClients();
+    }
+
+    async function deleteClient(id, name) {
+      if (!confirm(`¿Eliminar definitivamente a "${name}"?`)) return;
+      await api(`/api/admin/clients/${id}`, { method: 'DELETE' });
+      await loadClients();
+    }
+
+    function copyKey(key) {
+      navigator.clipboard.writeText(key).then(() => {
+        document.getElementById('createMsg').textContent = 'Clave copiada al portapapeles: ' + key;
+      });
+    }
+
+    function esc(s) {
+      return String(s || '').replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+    }
+
+    if (adminPassword) {
+      document.getElementById('adminPass').value = adminPassword;
+      login();
+    }
+  </script>
+</body>
+</html>

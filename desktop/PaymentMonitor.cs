@@ -21,46 +21,26 @@ namespace AlertasMP
 
     public class PaymentMonitor : IDisposable
     {
-        private readonly HttpClient _http;
         private readonly HashSet<string> _seenIds = new HashSet<string>();
         private CancellationTokenSource _cts;
-        private bool _seeded;
 
         public event Action<PaymentEvent> OnPaymentReceived;
         public event Action<string, bool> OnStatusChanged; // (mensaje, estaConectado)
-
-        public PaymentMonitor()
-        {
-            _http = new HttpClient();
-            _http.Timeout = TimeSpan.FromSeconds(15);
-        }
 
         public void Start(AppConfig config)
         {
             Stop();
             _seenIds.Clear();
-            _seeded = false;
             _cts = new CancellationTokenSource();
             var ct = _cts.Token;
 
-            if (config.Mode == "server")
+            if (string.IsNullOrWhiteSpace(config.SessionToken))
             {
-                if (string.IsNullOrWhiteSpace(config.SessionToken))
-                {
-                    NotifyStatus("Sin cuenta conectada (usá 'Conectar con Mercado Pago')", false);
-                    return;
-                }
-                Task.Run(() => RunServerSseLoop(config, ct), ct);
+                NotifyStatus("Ingresá tu clave y conectá tu cuenta de Mercado Pago", false);
+                return;
             }
-            else
-            {
-                if (string.IsNullOrWhiteSpace(config.AccessToken))
-                {
-                    NotifyStatus("Falta configurar el Access Token", false);
-                    return;
-                }
-                Task.Run(() => RunDirectPollingLoop(config, ct), ct);
-            }
+
+            Task.Run(() => RunServerSseLoop(config, ct), ct);
         }
 
         public void Stop()
@@ -74,132 +54,22 @@ namespace AlertasMP
             NotifyStatus("Detenido", false);
         }
 
-        private async Task RunDirectPollingLoop(AppConfig config, CancellationToken ct)
-        {
-            NotifyStatus("Conectando con Mercado Pago...", false);
-            var serializer = new JavaScriptSerializer();
-            string myUserId = await FetchCurrentUserIdAsync(config.AccessToken.Trim(), ct);
-
-            while (!ct.IsCancellationRequested)
-            {
-                try
-                {
-                    string url = "https://api.mercadopago.com/v1/payments/search?sort=date_approved&criteria=desc&status=approved&limit=15";
-                    if (!string.IsNullOrEmpty(myUserId))
-                    {
-                        url += "&collector.id=" + Uri.EscapeDataString(myUserId);
-                    }
-                    using (var req = new HttpRequestMessage(HttpMethod.Get, url))
-                    {
-                        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", config.AccessToken.Trim());
-                        req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-
-                        using (var resp = await _http.SendAsync(req, ct))
-                        {
-                            string body = await resp.Content.ReadAsStringAsync();
-
-                            if (!resp.IsSuccessStatusCode)
-                            {
-                                if ((int)resp.StatusCode == 401)
-                                {
-                                    NotifyStatus("Access Token inválido o vencido (Error 401)", false);
-                                }
-                                else
-                                {
-                                    NotifyStatus("Error de Mercado Pago (" + (int)resp.StatusCode + "), reintentando...", false);
-                                }
-                            }
-                            else
-                            {
-                                var root = serializer.Deserialize<Dictionary<string, object>>(body);
-                                var results = root != null && root.ContainsKey("results")
-                                    ? root["results"] as System.Collections.ArrayList
-                                    : null;
-
-                                if (!_seeded)
-                                {
-                                    if (results != null)
-                                    {
-                                        foreach (var item in results)
-                                        {
-                                            var dict = item as Dictionary<string, object>;
-                                            string id = GetString(dict, "id");
-                                            if (!string.IsNullOrEmpty(id)) _seenIds.Add(id);
-                                        }
-                                    }
-                                    _seeded = true;
-                                    NotifyStatus("Conectado (Modo Directo) - Esperando transferencias", true);
-                                }
-                                else
-                                {
-                                    NotifyStatus("Conectado (Modo Directo) - Esperando transferencias", true);
-
-                                    if (results != null)
-                                    {
-                                        // Recorrer del mas viejo al mas nuevo dentro del lote nuevo
-                                        var newPayments = new List<PaymentEvent>();
-                                        foreach (var item in results)
-                                        {
-                                            var dict = item as Dictionary<string, object>;
-                                            string id = GetString(dict, "id");
-                                            if (string.IsNullOrEmpty(id) || _seenIds.Contains(id)) continue;
-
-                                            _seenIds.Add(id);
-                                            var ev = ParseMercadoPagoPayment(dict);
-                                            if (ev != null && ev.Amount > 0)
-                                            {
-                                                newPayments.Add(ev);
-                                            }
-                                        }
-
-                                        newPayments.Reverse();
-                                        foreach (var ev in newPayments)
-                                        {
-                                            var handler = OnPaymentReceived;
-                                            if (handler != null) handler(ev);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                catch (OperationCanceledException)
-                {
-                    break;
-                }
-                catch (Exception ex)
-                {
-                    NotifyStatus("Sin conexión (" + ex.Message + "), reintentando...", false);
-                }
-
-                try
-                {
-                    await Task.Delay(config.PollIntervalSeconds * 1000, ct);
-                }
-                catch (OperationCanceledException)
-                {
-                    break;
-                }
-            }
-        }
-
         private async Task RunServerSseLoop(AppConfig config, CancellationToken ct)
         {
             var serializer = new JavaScriptSerializer();
             string cleanUrl = config.ServerUrl.TrimEnd('/');
             string sseUrl = cleanUrl + "/events?session=" + Uri.EscapeDataString(config.SessionToken);
 
-            // Cliente dedicado sin timeout para mantener el stream SSE abierto
             using (var sseClient = new HttpClient())
             {
                 sseClient.Timeout = Timeout.InfiniteTimeSpan;
 
                 while (!ct.IsCancellationRequested)
                 {
+                    int retryDelayMs = 4000;
                     try
                     {
-                        NotifyStatus("Conectando en tiempo real...", false);
+                        NotifyStatus("Conectando con el servidor de alertas...", false);
                         using (var req = new HttpRequestMessage(HttpMethod.Get, sseUrl))
                         {
                             req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
@@ -208,11 +78,27 @@ namespace AlertasMP
                             {
                                 if (!resp.IsSuccessStatusCode)
                                 {
-                                    NotifyStatus("Sesión inválida o servidor no disponible (" + (int)resp.StatusCode + ")", false);
+                                    string errBody = await resp.Content.ReadAsStringAsync();
+                                    string msg = ExtractError(serializer, errBody);
+
+                                    if ((int)resp.StatusCode == 403)
+                                    {
+                                        NotifyStatus(string.IsNullOrWhiteSpace(msg) ? "Suscripción vencida o pausada" : msg, false);
+                                        retryDelayMs = 30000; // Reintentar cada 30s por si se renueva
+                                    }
+                                    else if ((int)resp.StatusCode == 401)
+                                    {
+                                        NotifyStatus("Sesión desvinculada. Volvé a conectar tu cuenta.", false);
+                                        retryDelayMs = 20000;
+                                    }
+                                    else
+                                    {
+                                        NotifyStatus("Servidor iniciando (" + (int)resp.StatusCode + "), reintentando...", false);
+                                    }
                                 }
                                 else
                                 {
-                                    NotifyStatus("Conectado en tiempo real (Webhooks activos)", true);
+                                    NotifyStatus("Conectado en tiempo real - Esperando transferencias", true);
                                     using (var stream = await resp.Content.ReadAsStreamAsync())
                                     using (var reader = new StreamReader(stream))
                                     {
@@ -220,7 +106,7 @@ namespace AlertasMP
                                         while (!ct.IsCancellationRequested)
                                         {
                                             string line = await reader.ReadLineAsync();
-                                            if (line == null) break; // Stream cerrado por el servidor
+                                            if (line == null) break;
 
                                             if (line.StartsWith("event:"))
                                             {
@@ -251,6 +137,14 @@ namespace AlertasMP
                                                         }
                                                     }
                                                 }
+                                                else if (currentEvent == "revoked" && !string.IsNullOrEmpty(json))
+                                                {
+                                                    var dict = serializer.Deserialize<Dictionary<string, object>>(json);
+                                                    string reason = GetString(dict, "reason");
+                                                    NotifyStatus(string.IsNullOrWhiteSpace(reason) ? "Suscripción pausada o vencida" : reason, false);
+                                                    retryDelayMs = 30000;
+                                                    break;
+                                                }
                                                 currentEvent = "message";
                                             }
                                         }
@@ -270,7 +164,7 @@ namespace AlertasMP
 
                     try
                     {
-                        await Task.Delay(4000, ct);
+                        await Task.Delay(retryDelayMs, ct);
                     }
                     catch (OperationCanceledException)
                     {
@@ -280,63 +174,17 @@ namespace AlertasMP
             }
         }
 
-        private async Task<string> FetchCurrentUserIdAsync(string accessToken, CancellationToken ct)
+        private static string ExtractError(JavaScriptSerializer serializer, string body)
         {
             try
             {
-                using (var req = new HttpRequestMessage(HttpMethod.Get, "https://api.mercadopago.com/users/me"))
-                {
-                    req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
-                    using (var resp = await _http.SendAsync(req, ct))
-                    {
-                        if (!resp.IsSuccessStatusCode) return "";
-                        string body = await resp.Content.ReadAsStringAsync();
-                        var serializer = new JavaScriptSerializer();
-                        var dict = serializer.Deserialize<Dictionary<string, object>>(body);
-                        return GetString(dict, "id");
-                    }
-                }
+                var dict = serializer.Deserialize<Dictionary<string, object>>(body);
+                return GetString(dict, "error");
             }
             catch
             {
                 return "";
             }
-        }
-
-        private static PaymentEvent ParseMercadoPagoPayment(Dictionary<string, object> dict)
-        {
-            if (dict == null) return null;
-
-            string id = GetString(dict, "id");
-            decimal amount = GetDecimal(dict, "transaction_amount");
-            string typeId = GetString(dict, "payment_type_id");
-            string opType = GetString(dict, "operation_type");
-
-            string payerName = "";
-            if (dict.ContainsKey("payer") && dict["payer"] is Dictionary<string, object>)
-            {
-                var payer = (Dictionary<string, object>)dict["payer"];
-                string first = GetString(payer, "first_name");
-                string last = GetString(payer, "last_name");
-                string email = GetString(payer, "email");
-                payerName = (first + " " + last).Trim();
-                if (string.IsNullOrEmpty(payerName)) payerName = email;
-            }
-
-            string friendlyType = "Transferencia / Pago";
-            if (opType == "money_transfer" || typeId == "bank_transfer") friendlyType = "Transferencia";
-            else if (typeId == "account_money") friendlyType = "Dinero en cuenta / QR";
-            else if (typeId == "debit_card") friendlyType = "Débito";
-            else if (typeId == "credit_card") friendlyType = "Crédito";
-
-            return new PaymentEvent
-            {
-                Id = id,
-                Amount = amount,
-                PayerName = string.IsNullOrWhiteSpace(payerName) ? "Cliente" : payerName,
-                PaymentType = friendlyType,
-                Timestamp = DateTime.Now
-            };
         }
 
         private static string GetString(Dictionary<string, object> dict, string key)
@@ -365,7 +213,6 @@ namespace AlertasMP
         public void Dispose()
         {
             Stop();
-            _http.Dispose();
         }
     }
 }
