@@ -318,27 +318,10 @@ async function handleMobileLinkPage(url, res) {
     );
   }
 
-  const alreadyLinked = client.mp_account_label
-    ? `<p style="color:#059669;font-size:13.5px;margin-top:0;">Cuenta actual vinculada: <b>${escapeHtml(client.mp_account_label)}</b></p>`
-    : '';
-
+  // Salto directo a la autorizacion oficial de Mercado Pago (sin pantalla intermedia)
   const authHref = `/auth/login?license=${encodeURIComponent(client.license_key)}&remote=1`;
-  const extra = `${alreadyLinked}
-    <a href="${authHref}" style="display:inline-block;margin-top:14px;background:#009ee3;color:#fff;text-decoration:none;padding:14px 26px;border-radius:12px;font-weight:700;font-size:16px;box-shadow:0 8px 20px rgba(0,158,227,0.35);">
-      Autorizar con Mercado Pago
-    </a>
-    <p style="margin-top:18px;font-size:12.5px;color:#64748b;">
-      Tu cuenta de Mercado Pago queda 100% aislada: no necesitás iniciar sesión en la computadora del negocio.
-    </p>`;
-
-  return sendMobileHtml(
-    res,
-    200,
-    `Vincular ${escapeHtml(client.name)}`,
-    `Clave: <b>${escapeHtml(client.license_key)}</b>`,
-    '#0f172a',
-    extra
-  );
+  res.writeHead(302, { Location: authHref });
+  res.end();
 }
 
 async function handleAuthLogin(url, res) {
