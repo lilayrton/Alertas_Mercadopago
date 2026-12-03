@@ -629,7 +629,7 @@ async function pollClientById(clientId) {
   }
 
   const accessToken = await getValidAccessToken(client);
-  let searchUrl = 'https://api.mercadopago.com/v1/payments/search?sort=date_approved&criteria=desc&status=approved&range=date_approved&begin_date=NOW-1HOURS&end_date=NOW%2B1HOURS&limit=25';
+  let searchUrl = 'https://api.mercadopago.com/v1/payments/search?sort=date_approved&criteria=desc&status=approved&limit=15';
   if (client.mp_user_id) {
     searchUrl += `&collector.id=${encodeURIComponent(String(client.mp_user_id))}`;
   }
