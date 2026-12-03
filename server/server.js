@@ -705,9 +705,10 @@ function emitIfIncomingApproved(client, payment, source) {
 
   if (payment.live_mode === false) return;
 
-  // 1. Solo INGRESOS: exigir estrictamente que la cuenta vinculada sea la cobradora (collector_id === mpUserId)
-  // y que no sea un pago/transferencia saliente hecha por la misma cuenta.
-  if (!collectorId || collectorId !== mpUserId || (payerId && payerId === mpUserId)) {
+  // 1. Solo INGRESOS: exigir estrictamente que la cuenta vinculada sea la cobradora (collector_id === mpUserId).
+  // Nota: en transferencias recibidas desde otros bancos/billeteras (op=account_fund / INTER_PSP),
+  // Mercado Pago pone collector_id === mpUserId Y tambien payer.id === mpUserId, por eso NO filtramos por payerId.
+  if (!collectorId || collectorId !== mpUserId) {
     console.log(`[${source}] Ignorado (egreso / no es cobrador) id=${payment.id} (${client.name})`);
     return;
   }
@@ -724,7 +725,7 @@ function emitIfIncomingApproved(client, payment, source) {
   let paymentType = 'Transferencia / Pago';
   if (poiType === 'QR_CODE' || poiUnit === 'qr_code' || poiUnit === 'instore') {
     paymentType = 'Cobro con QR';
-  } else if (payment.operation_type === 'money_transfer' || payment.payment_type_id === 'bank_transfer') {
+  } else if (payment.operation_type === 'account_fund' || payment.operation_type === 'money_transfer' || payment.payment_type_id === 'bank_transfer') {
     paymentType = 'Transferencia';
   } else if (payment.payment_type_id === 'account_money') {
     paymentType = 'Dinero en cuenta / QR';
