@@ -19,7 +19,7 @@ const store = new ClientStore();
 
 // Estado en memoria de conexiones activas
 const pendingStates = new Map(); // state -> { localPort, clientId, createdAt }
-const sseClients = new Map();    // clientId -> Set<{ res, mpUserId }>
+const sseClients = new Map();    // clientId -> Set<{ res, mpUserId, connectedAt }>
 const recentPaymentIds = new Set();
 const seededUsers = new Set();
 const pollingUsers = new Set();
@@ -386,7 +386,7 @@ async function handleSseEvents(url, req, res) {
 
   res.write(`event: connected\ndata: ${JSON.stringify({ account: client.mp_account_label, clientName: client.name })}\n\n`);
 
-  const entry = { res, mpUserId: String(client.mp_user_id || '') };
+  const entry = { res, mpUserId: String(client.mp_user_id || ''), connectedAt: Date.now() };
   if (!sseClients.has(client.id)) {
     sseClients.set(client.id, new Set());
   }
@@ -510,6 +510,31 @@ function emitIfIncomingApproved(client, payment, source) {
   if (recentPaymentIds.has(dedupKey)) return;
   recentPaymentIds.add(dedupKey);
   if (recentPaymentIds.size > 5000) recentPaymentIds.clear();
+
+  // Filtro estricto de antiguedad: nunca anunciar transferencias viejas (> 2 minutos)
+  // ni anteriores al momento en que el kiosco abrio la aplicacion.
+  const dateStr = payment.date_approved || payment.date_created || '';
+  const approvedMs = dateStr ? Date.parse(dateStr) : NaN;
+  if (!Number.isNaN(approvedMs)) {
+    const ageMs = Date.now() - approvedMs;
+    if (ageMs > 2 * 60 * 1000) {
+      console.log(`[${source}] Ignorado por antiguo (${Math.round(ageMs / 1000)}s) id=${payment.id} (${client.name})`);
+      return;
+    }
+
+    const entries = sseClients.get(client.id);
+    if (entries && entries.size > 0) {
+      let earliestConnect = Infinity;
+      for (const e of entries) {
+        if (e.connectedAt && e.connectedAt < earliestConnect) earliestConnect = e.connectedAt;
+      }
+      // Tolerancia de 10 segundos por posibles diferencias de reloj con Mercado Pago
+      if (earliestConnect !== Infinity && approvedMs < earliestConnect - 10000) {
+        console.log(`[${source}] Ignorado por ser anterior a la conexion id=${payment.id} (${client.name})`);
+        return;
+      }
+    }
+  }
 
   const mpUserId = String(client.mp_user_id || '');
   const payerId = payment.payer && payment.payer.id ? String(payment.payer.id) : '';
