@@ -724,7 +724,8 @@ function emitIfIncomingApproved(client, payment, source) {
 
   if (payload.amount > 0) {
     pushEventToClient(client.id, 'payment', payload);
-    console.log(`[${source}] Alerta $${payload.amount} enviada a ${client.name} (${client.mp_account_label})`);
+    const delaySec = !Number.isNaN(approvedMs) ? Math.round((Date.now() - approvedMs) / 1000) : -1;
+    console.log(`[${source}] Alerta $${payload.amount} (delay=${delaySec}s) enviada a ${client.name} (${client.mp_account_label})`);
   }
 }
 
