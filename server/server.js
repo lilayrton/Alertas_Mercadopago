@@ -138,7 +138,7 @@ setInterval(() => {
   }
 }, 25000);
 
-// Respaldo hibrido cada 2 segundos para cuentas conectadas + chequeo de vencimiento
+// Respaldo hibrido cada 3 segundos para cuentas conectadas + chequeo de vencimiento
 setInterval(async () => {
   for (const [clientId, entries] of sseClients.entries()) {
     if (!entries || entries.size === 0) continue;
@@ -149,7 +149,7 @@ setInterval(async () => {
       .catch((err) => console.error(`[Poll] Error clientId=${clientId}:`, err.message))
       .finally(() => pollingUsers.delete(clientId));
   }
-}, 2000);
+}, 3000);
 
 async function handleAdminApi(url, req, res) {
   if (!ADMIN_PASSWORD) {
@@ -629,13 +629,14 @@ async function pollClientById(clientId) {
   }
 
   const accessToken = await getValidAccessToken(client);
-  const searchUrl = 'https://api.mercadopago.com/v1/payments/search?sort=date_approved&criteria=desc&status=approved&limit=15';
+  const searchUrl = 'https://api.mercadopago.com/v1/payments/search?sort=date_created&criteria=desc&status=approved&range=date_created&begin_date=NOW-1HOURS&end_date=NOW%2B1HOURS&limit=15';
 
   const resp = await fetch(searchUrl, {
     headers: {
       Authorization: `Bearer ${accessToken}`,
       Accept: 'application/json'
-    }
+    },
+    signal: AbortSignal.timeout(8000)
   });
 
   if (!resp.ok) {
