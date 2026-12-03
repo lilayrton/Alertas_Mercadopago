@@ -43,3 +43,8 @@ if ($LASTEXITCODE -ne 0) {
 
 $sizeKb = [math]::Round((Get-Item $outExe).Length / 1KB, 1)
 Write-Host "Listo! Generado: $outExe ($sizeKb KB)" -ForegroundColor Green
+
+$serverDownloads = Join-Path $PSScriptRoot "server\downloads"
+New-Item -ItemType Directory -Force -Path $serverDownloads | Out-Null
+Copy-Item -Path $outExe -Destination (Join-Path $serverDownloads "AlertasMP.exe") -Force
+Write-Host "Copiado tambien a server\downloads\AlertasMP.exe para descarga web." -ForegroundColor Cyan

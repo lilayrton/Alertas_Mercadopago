@@ -39,6 +39,29 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
+    // Pagina publica de descarga para clientes
+    if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/descargar' || url.pathname === '/descargar/')) {
+      const html = fs.readFileSync(path.join(__dirname, 'download.html'), 'utf8');
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      return res.end(html);
+    }
+
+    // Descarga directa del ejecutable AlertasMP.exe
+    if (req.method === 'GET' && url.pathname === '/download/AlertasMP.exe') {
+      const exePath = path.join(__dirname, 'downloads', 'AlertasMP.exe');
+      if (!fs.existsSync(exePath)) {
+        return sendHtml(res, 404, 'El archivo AlertasMP.exe todavía no fue publicado en el servidor.');
+      }
+      const stat = fs.statSync(exePath);
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Content-Disposition': 'attachment; filename="AlertasMP.exe"',
+        'Content-Length': stat.size,
+        'Cache-Control': 'no-cache'
+      });
+      return fs.createReadStream(exePath).pipe(res);
+    }
+
     // Panel Admin HTML
     if (req.method === 'GET' && (url.pathname === '/admin' || url.pathname === '/admin/')) {
       const html = fs.readFileSync(path.join(__dirname, 'admin.html'), 'utf8');

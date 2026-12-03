@@ -980,8 +980,9 @@
     }
 
     function copyWhatsApp(name, key) {
-      const text = `¡Hola ${name}! Te paso tu clave de acceso para Alertas Mercado Pago:\n\nClave: ${key}\n\nAbrí AlertasMP.exe, pegá la clave en el Paso 1 y conectá tu cuenta de Mercado Pago en el Paso 2.`;
-      navigator.clipboard.writeText(text).then(() => toast('Mensaje para WhatsApp copiado'));
+      const dlUrl = location.origin + '/descargar';
+      const text = `¡Hola ${name}! Te paso tu acceso a *Alertas Mercado Pago*:\n\n1) Descargá la app desde acá:\n${dlUrl}\n\n2) Tu clave de acceso:\n*${key}*\n\nAbrí AlertasMP.exe, pegá tu clave en el Paso 1 y conectá tu Mercado Pago en el Paso 2. ¡Listo!`;
+      navigator.clipboard.writeText(text).then(() => toast('Mensaje con link de descarga copiado'));
     }
 
     function toast(msg, isErr = false) {

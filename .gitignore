@@ -5,5 +5,5 @@ server/.env
 # Datos locales de sesiones
 server/data/
 
-# Ejecutable compilado (se genera con build.ps1)
-AlertasMP.exe
+# Ejecutable compilado en raiz (se publica en server/downloads/AlertasMP.exe)
+/AlertasMP.exe
