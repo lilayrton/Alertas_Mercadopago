@@ -48,6 +48,7 @@ namespace AlertasMP
         private Label _lblLicenseInfo;
         private RoundedButton _btnOAuthConnect;
         private RoundedButton _btnMobileLink;
+        private RoundedButton _btnDisconnect;
         private Label _lblOAuthHint;
         private TextBox _txtVoiceTemplate;
         private RoundedButton _btnSaveVoice;
@@ -498,27 +499,40 @@ namespace AlertasMP
                 HoverColor = MpBlueHover,
                 ForeColor = Color.White,
                 Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
-                Size = new Size(215, 40),
+                Size = new Size(185, 40),
                 Location = new Point(18, 46)
             };
             _btnOAuthConnect.Click += async (s, e) => await StartOAuthFlowAsync();
 
             _btnMobileLink = new RoundedButton
             {
-                Text = "Vincular desde el celular",
+                Text = "Vincular desde celular",
                 FillColor = Color.FromArgb(248, 250, 252),
                 HoverColor = Color.FromArgb(241, 245, 249),
                 BorderColor = Color.FromArgb(203, 213, 225),
                 ForeColor = Color.FromArgb(15, 23, 42),
                 Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
-                Size = new Size(220, 40),
-                Location = new Point(245, 46)
+                Size = new Size(185, 40),
+                Location = new Point(213, 46)
             };
             _btnMobileLink.Click += async (s, e) => await StartMobileLinkWaitAsync();
 
+            _btnDisconnect = new RoundedButton
+            {
+                Text = "Desconectar",
+                FillColor = Color.FromArgb(254, 242, 242),
+                HoverColor = Color.FromArgb(254, 226, 226),
+                BorderColor = Color.FromArgb(254, 202, 202),
+                ForeColor = Color.FromArgb(185, 28, 28),
+                Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+                Size = new Size(148, 40),
+                Location = new Point(408, 46)
+            };
+            _btnDisconnect.Click += (s, e) => DisconnectLocalSession();
+
             _lblOAuthHint = new Label
             {
-                Text = "Usá \"Vincular desde el celular\" para autorizar desde el teléfono del dueño sin abrir Mercado Pago en esta PC.",
+                Text = "Usá \"Vincular desde celular\" para autorizar desde el teléfono del dueño sin abrir Mercado Pago en esta PC.",
                 Font = new Font("Segoe UI", 8.2f),
                 ForeColor = Color.FromArgb(100, 116, 139),
                 BackColor = Color.White,
@@ -529,6 +543,7 @@ namespace AlertasMP
             cardOAuth.Controls.Add(lblStep2);
             cardOAuth.Controls.Add(_btnOAuthConnect);
             cardOAuth.Controls.Add(_btnMobileLink);
+            cardOAuth.Controls.Add(_btnDisconnect);
             cardOAuth.Controls.Add(_lblOAuthHint);
 
             // Paso 3: Personalizar frase de voz
@@ -670,6 +685,7 @@ namespace AlertasMP
             bool hasLicense = !string.IsNullOrWhiteSpace(_config.LicenseKey);
             _btnOAuthConnect.Enabled = hasLicense;
             _btnMobileLink.Enabled = hasLicense;
+            _btnDisconnect.Enabled = !string.IsNullOrWhiteSpace(_config.SessionToken);
             if (hasLicense && !string.IsNullOrWhiteSpace(_config.ClientName))
             {
                 _lblLicenseInfo.ForeColor = StatusGreen;
@@ -682,6 +698,10 @@ namespace AlertasMP
 
         private void UpdateAccountHeader()
         {
+            if (_btnDisconnect != null)
+            {
+                _btnDisconnect.Enabled = !string.IsNullOrWhiteSpace(_config.SessionToken);
+            }
             if (!string.IsNullOrWhiteSpace(_config.SessionToken))
             {
                 string parts = string.IsNullOrWhiteSpace(_config.ClientName) ? "" : _config.ClientName + "  ·  ";
@@ -757,6 +777,28 @@ namespace AlertasMP
                 _btnOAuthConnect.Enabled = false;
                 _btnMobileLink.Enabled = false;
             }
+        }
+
+        private void DisconnectLocalSession()
+        {
+            if (MessageBox.Show(
+                "¿Desconectar la cuenta de Mercado Pago en esta computadora?\n\n(Tu clave de acceso seguirá guardada para que puedas volver a vincularla desde la PC o el celular).",
+                "Desconectar cuenta",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Question
+            ) != DialogResult.Yes)
+            {
+                return;
+            }
+
+            if (_oauthCts != null) _oauthCts.Cancel();
+            _monitor.Stop();
+            _config.SessionToken = "";
+            _config.AccountLabel = "";
+            _config.Save();
+
+            UpdateAccountHeader();
+            UpdateStatusUI("Sin conectar", "Cuenta desconectada. Podés volver a vincularla en el Paso 2.", StatusGray, false);
         }
 
         private async System.Threading.Tasks.Task StartMobileLinkWaitAsync()
