@@ -20,6 +20,7 @@ const store = new ClientStore();
 // Estado en memoria de conexiones activas
 const pendingStates = new Map(); // state -> { localPort, clientId, createdAt }
 const sseClients = new Map();    // clientId -> Set<{ res, mpUserId, connectedAt }>
+const clientCache = new Map();   // clientId -> { client, fetchedAt }
 const recentPaymentIds = new Set();
 const seededUsers = new Set();
 const pollingUsers = new Set();
@@ -181,12 +182,14 @@ async function handleAdminApi(url, req, res) {
       status: 'active',
       expires_at: newExpires
     });
+    clientCache.delete(clientId);
     return sendJson(res, 200, { client: updated });
   }
 
   if (req.method === 'POST' && action === 'toggle') {
     const nextStatus = client.status === 'active' ? 'paused' : 'active';
     const updated = await store.updateClient(clientId, { status: nextStatus });
+    clientCache.delete(clientId);
     if (nextStatus !== 'active') {
       disconnectClient(clientId, 'Suscripción pausada por el administrador.');
     }
@@ -194,6 +197,7 @@ async function handleAdminApi(url, req, res) {
   }
 
   if (req.method === 'POST' && action === 'unlink') {
+    clientCache.delete(clientId);
     disconnectClient(clientId, 'Se desvinculó la cuenta de Mercado Pago. Volvé a conectarla.');
     const updated = await store.updateClient(clientId, {
       session_token: null,
@@ -457,20 +461,28 @@ async function handleMercadoPagoWebhook(url, req, res) {
 }
 
 async function pollClientById(clientId) {
-  const client = await store.getById(clientId);
+  let cached = clientCache.get(clientId);
+  let client = cached && (Date.now() - cached.fetchedAt < 30000) ? cached.client : null;
+  if (!client) {
+    client = await store.getById(clientId);
+    if (client) clientCache.set(clientId, { client, fetchedAt: Date.now() });
+  }
+
   if (!client || !client.mp_access_token) {
+    clientCache.delete(clientId);
     disconnectClient(clientId, 'Cuenta desvinculada.');
     return;
   }
 
   const check = isSubscriptionValid(client);
   if (!check.valid) {
+    clientCache.delete(clientId);
     disconnectClient(clientId, check.reason);
     return;
   }
 
   const accessToken = await getValidAccessToken(client);
-  const searchUrl = 'https://api.mercadopago.com/v1/payments/search?sort=date_approved&criteria=desc&status=approved&limit=10';
+  const searchUrl = 'https://api.mercadopago.com/v1/payments/search?sort=date_created&criteria=desc&status=approved&range=date_created&begin_date=NOW-1HOURS&end_date=NOW&limit=10';
 
   const resp = await fetch(searchUrl, {
     headers: {
@@ -511,13 +523,13 @@ function emitIfIncomingApproved(client, payment, source) {
   recentPaymentIds.add(dedupKey);
   if (recentPaymentIds.size > 5000) recentPaymentIds.clear();
 
-  // Filtro estricto de antiguedad: nunca anunciar transferencias viejas (> 2 minutos)
+  // Filtro estricto de antiguedad: nunca anunciar transferencias viejas (> 10 minutos)
   // ni anteriores al momento en que el kiosco abrio la aplicacion.
   const dateStr = payment.date_approved || payment.date_created || '';
   const approvedMs = dateStr ? Date.parse(dateStr) : NaN;
   if (!Number.isNaN(approvedMs)) {
     const ageMs = Date.now() - approvedMs;
-    if (ageMs > 2 * 60 * 1000) {
+    if (ageMs > 10 * 60 * 1000) {
       console.log(`[${source}] Ignorado por antiguo (${Math.round(ageMs / 1000)}s) id=${payment.id} (${client.name})`);
       return;
     }
