@@ -22,7 +22,7 @@ const pendingStates = new Map(); // state -> { localPort, clientId, createdAt }
 const sseClients = new Map();    // clientId -> Set<{ res, mpUserId, connectedAt }>
 const clientCache = new Map();   // clientId -> { client, fetchedAt }
 const recentPaymentIds = new Set();
-const seededUsers = new Set();
+const seededUsers = new Map();   // clientId -> seededAt timestamp (ms)
 const pollingUsers = new Set();
 
 const server = http.createServer(async (req, res) => {
@@ -138,7 +138,7 @@ setInterval(() => {
   }
 }, 25000);
 
-// Respaldo hibrido cada 3 segundos para cuentas conectadas + chequeo de vencimiento
+// Respaldo hibrido cada 2 segundos para cuentas conectadas + chequeo de vencimiento
 setInterval(async () => {
   for (const [clientId, entries] of sseClients.entries()) {
     if (!entries || entries.size === 0) continue;
@@ -149,7 +149,7 @@ setInterval(async () => {
       .catch((err) => console.error(`[Poll] Error clientId=${clientId}:`, err.message))
       .finally(() => pollingUsers.delete(clientId));
   }
-}, 3000);
+}, 2000);
 
 async function handleAdminApi(url, req, res) {
   if (!ADMIN_PASSWORD) {
@@ -629,7 +629,7 @@ async function pollClientById(clientId) {
   }
 
   const accessToken = await getValidAccessToken(client);
-  let searchUrl = 'https://api.mercadopago.com/v1/payments/search?sort=date_created&criteria=desc&status=approved&range=date_created&begin_date=NOW-1HOURS&end_date=NOW&limit=15';
+  let searchUrl = 'https://api.mercadopago.com/v1/payments/search?sort=date_approved&criteria=desc&status=approved&range=date_approved&begin_date=NOW-1HOURS&end_date=NOW%2B1HOURS&limit=25';
   if (client.mp_user_id) {
     searchUrl += `&collector.id=${encodeURIComponent(String(client.mp_user_id))}`;
   }
@@ -654,7 +654,7 @@ async function pollClientById(clientId) {
     for (const p of results) {
       if (p && p.id) recentPaymentIds.add(`${client.id}:${p.id}`);
     }
-    seededUsers.add(client.id);
+    seededUsers.set(client.id, Date.now());
     console.log(`[Poll] Historial inicial cargado para ${client.name} (${results.length} pagos previos ignorados)`);
     return;
   }
@@ -673,28 +673,22 @@ function emitIfIncomingApproved(client, payment, source) {
   recentPaymentIds.add(dedupKey);
   if (recentPaymentIds.size > 5000) recentPaymentIds.clear();
 
-  // Filtro estricto de antiguedad: nunca anunciar transferencias viejas (> 10 minutos)
-  // ni anteriores al momento en que el kiosco abrio la aplicacion.
+  // Filtro de antiguedad: nunca anunciar transferencias viejas (> 15 minutos)
+  // ni anteriores al primer inicio de sesion del kiosco (sin resetear en micro-reconexiones de Wi-Fi).
   const dateStr = payment.date_approved || payment.date_created || '';
   const approvedMs = dateStr ? Date.parse(dateStr) : NaN;
+  const delaySec = !Number.isNaN(approvedMs) ? Math.round((Date.now() - approvedMs) / 1000) : -1;
   if (!Number.isNaN(approvedMs)) {
     const ageMs = Date.now() - approvedMs;
-    if (ageMs > 10 * 60 * 1000) {
-      console.log(`[${source}] Ignorado por antiguo (${Math.round(ageMs / 1000)}s) id=${payment.id} (${client.name})`);
+    if (ageMs > 15 * 60 * 1000) {
+      console.log(`[${source}] Ignorado por antiguo (${delaySec}s) id=${payment.id} (${client.name})`);
       return;
     }
 
-    const entries = sseClients.get(client.id);
-    if (entries && entries.size > 0) {
-      let earliestConnect = Infinity;
-      for (const e of entries) {
-        if (e.connectedAt && e.connectedAt < earliestConnect) earliestConnect = e.connectedAt;
-      }
-      // Tolerancia de 10 segundos por posibles diferencias de reloj con Mercado Pago
-      if (earliestConnect !== Infinity && approvedMs < earliestConnect - 10000) {
-        console.log(`[${source}] Ignorado por ser anterior a la conexion id=${payment.id} (${client.name})`);
-        return;
-      }
+    const seededAt = seededUsers.get(client.id);
+    if (seededAt && approvedMs < seededAt - 15000) {
+      console.log(`[${source}] Ignorado por ser anterior al inicio (${delaySec}s) id=${payment.id} (${client.name})`);
+      return;
     }
   }
 
@@ -707,7 +701,7 @@ function emitIfIncomingApproved(client, payment, source) {
   const poiSubType = String(poi.sub_type || '').toUpperCase();
   const poiUnit = String((poi.business_info && poi.business_info.unit) || '').toLowerCase();
 
-  console.log(`[${source}] Evaluando id=${payment.id} monto=${payment.transaction_amount} op=${payment.operation_type} type=${payment.payment_type_id} collector=${collectorId} payer=${payerId} user=${mpUserId} poi=${poiType}/${poiSubType}/${poiUnit}`);
+  console.log(`[${source}] Evaluando (${client.name}) id=${payment.id} monto=${payment.transaction_amount} delay=${delaySec}s op=${payment.operation_type} type=${payment.payment_type_id} collector=${collectorId} payer=${payerId} user=${mpUserId} poi=${poiType}/${poiSubType}/${poiUnit}`);
 
   if (payment.live_mode === false) return;
 
@@ -745,7 +739,7 @@ function emitIfIncomingApproved(client, payment, source) {
 
   if (payload.amount > 0) {
     pushEventToClient(client.id, 'payment', payload);
-    console.log(`[${source}] Alerta $${payload.amount} enviada a ${client.name} (${client.mp_account_label})`);
+    console.log(`[${source}] Alerta $${payload.amount} (delay=${delaySec}s) enviada a ${client.name} (${client.mp_account_label})`);
   }
 }
 
