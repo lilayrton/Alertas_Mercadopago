@@ -79,6 +79,11 @@ const server = http.createServer(async (req, res) => {
       return await handleLicenseVerify(req, res);
     }
 
+    // Pagina movil para que el dueño vincule Mercado Pago desde su celular sin tocar la PC del kiosco
+    if (req.method === 'GET' && url.pathname.startsWith('/vincular/')) {
+      return await handleMobileLinkPage(url, res);
+    }
+
     // OAuth Mercado Pago (requiere clave de licencia valida)
     if (req.method === 'GET' && url.pathname === '/auth/login') {
       return await handleAuthLogin(url, res);
@@ -296,16 +301,57 @@ async function handleLicenseVerify(req, res) {
   });
 }
 
+async function handleMobileLinkPage(url, res) {
+  const rawKey = decodeURIComponent(url.pathname.slice('/vincular/'.length).replace(/\/+$/, ''));
+  const licenseKey = normalizeLicense(rawKey);
+  const client = await store.getByLicenseKey(licenseKey);
+  const check = isSubscriptionValid(client);
+
+  if (!check.valid) {
+    return sendMobileHtml(
+      res,
+      403,
+      'No se puede vincular',
+      check.reason,
+      '#dc2626',
+      ''
+    );
+  }
+
+  const alreadyLinked = client.mp_account_label
+    ? `<p style="color:#059669;font-size:13.5px;margin-top:0;">Cuenta actual vinculada: <b>${escapeHtml(client.mp_account_label)}</b></p>`
+    : '';
+
+  const authHref = `/auth/login?license=${encodeURIComponent(client.license_key)}&remote=1`;
+  const extra = `${alreadyLinked}
+    <a href="${authHref}" style="display:inline-block;margin-top:14px;background:#009ee3;color:#fff;text-decoration:none;padding:14px 26px;border-radius:12px;font-weight:700;font-size:16px;box-shadow:0 8px 20px rgba(0,158,227,0.35);">
+      Autorizar con Mercado Pago
+    </a>
+    <p style="margin-top:18px;font-size:12.5px;color:#64748b;">
+      Tu cuenta de Mercado Pago queda 100% aislada: no necesitás iniciar sesión en la computadora del negocio.
+    </p>`;
+
+  return sendMobileHtml(
+    res,
+    200,
+    `Vincular ${escapeHtml(client.name)}`,
+    `Clave: <b>${escapeHtml(client.license_key)}</b>`,
+    '#0f172a',
+    extra
+  );
+}
+
 async function handleAuthLogin(url, res) {
   if (!MP_CLIENT_ID || !MP_CLIENT_SECRET) {
     return sendHtml(res, 500, 'Falta configurar MP_CLIENT_ID y MP_CLIENT_SECRET en el servidor.');
   }
 
+  const isRemote = url.searchParams.get('remote') === '1';
   const localPort = Number(url.searchParams.get('local_port') || 0);
   const licenseKey = normalizeLicense(url.searchParams.get('license'));
   const deviceId = String(url.searchParams.get('device') || '').trim();
 
-  if (!localPort || localPort < 1024 || localPort > 65535) {
+  if (!isRemote && (!localPort || localPort < 1024 || localPort > 65535)) {
     return sendHtml(res, 400, 'Parámetro local_port inválido.');
   }
 
@@ -316,13 +362,16 @@ async function handleAuthLogin(url, res) {
   const client = await store.getByLicenseKey(licenseKey);
   const check = isSubscriptionValid(client);
   if (!check.valid) {
+    if (isRemote) {
+      return sendMobileHtml(res, 403, 'Licencia inactiva', check.reason, '#dc2626', '');
+    }
     const localCallback = new URL(`http://127.0.0.1:${localPort}/`);
     localCallback.searchParams.set('error', check.reason);
     res.writeHead(302, { Location: localCallback.toString() });
     return res.end();
   }
 
-  if (deviceId && client.device_id && client.device_id !== deviceId) {
+  if (!isRemote && deviceId && client.device_id && client.device_id !== deviceId) {
     const localCallback = new URL(`http://127.0.0.1:${localPort}/`);
     localCallback.searchParams.set('error', 'Esta clave pertenece a otra computadora.');
     res.writeHead(302, { Location: localCallback.toString() });
@@ -330,7 +379,7 @@ async function handleAuthLogin(url, res) {
   }
 
   const state = crypto.randomBytes(16).toString('hex');
-  pendingStates.set(state, { localPort, clientId: client.id, deviceId, createdAt: Date.now() });
+  pendingStates.set(state, { localPort: isRemote ? 0 : localPort, remote: isRemote, clientId: client.id, deviceId, createdAt: Date.now() });
 
   const cutoff = Date.now() - 20 * 60 * 1000;
   for (const [k, v] of pendingStates.entries()) {
@@ -358,12 +407,15 @@ async function handleAuthCallback(url, res) {
   if (state) pendingStates.delete(state);
 
   if (!pending) {
-    return sendHtml(res, 400, 'La sesión de autorización expiró. Volvé a intentarlo desde la app.');
+    return sendMobileHtml(res, 400, 'Sesión expirada', 'El enlace de autorización venció. Volvé a intentarlo.', '#dc2626', '');
   }
 
-  const localCallback = new URL(`http://127.0.0.1:${pending.localPort}/`);
+  const localCallback = pending.remote ? null : new URL(`http://127.0.0.1:${pending.localPort}/`);
 
   if (error || !code) {
+    if (pending.remote) {
+      return sendMobileHtml(res, 400, 'Autorización cancelada', error || 'No se completó la autorización en Mercado Pago.', '#dc2626', '');
+    }
     localCallback.searchParams.set('error', error || 'Autorización cancelada');
     res.writeHead(302, { Location: localCallback.toString() });
     return res.end();
@@ -424,6 +476,18 @@ async function handleAuthCallback(url, res) {
     });
 
     seededUsers.delete(client.id);
+    clientCache.delete(client.id);
+
+    if (pending.remote) {
+      return sendMobileHtml(
+        res,
+        200,
+        '¡Cuenta vinculada correctamente!',
+        `Tu cuenta de Mercado Pago (<b>${escapeHtml(accountLabel)}</b>) quedó conectada a <b>${escapeHtml(client.name)}</b>.`,
+        '#059669',
+        '<p style="margin-top:16px;font-size:13.5px;color:#475569;">Ya podés cerrar esta página. La computadora del negocio comenzará a recibir alertas automáticamente sin que dejes tu cuenta abierta ahí.</p>'
+      );
+    }
 
     localCallback.searchParams.set('session', sessionToken);
     localCallback.searchParams.set('account', accountLabel);
@@ -431,6 +495,9 @@ async function handleAuthCallback(url, res) {
     res.writeHead(302, { Location: localCallback.toString() });
     res.end();
   } catch (err) {
+    if (pending.remote) {
+      return sendMobileHtml(res, 400, 'No se pudo vincular', escapeHtml(err.message || 'Error al intercambiar token'), '#dc2626', '');
+    }
     localCallback.searchParams.set('error', err.message || 'Error al intercambiar token');
     res.writeHead(302, { Location: localCallback.toString() });
     res.end();
@@ -762,6 +829,30 @@ function sendJson(res, status, obj) {
 function sendHtml(res, status, message) {
   res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8' });
   res.end(`<!doctype html><html><body style="font-family:Segoe UI,sans-serif;padding:40px;text-align:center;"><h3>${message}</h3></body></html>`);
+}
+
+function sendMobileHtml(res, status, title, subtitle, titleColor, extraHtml) {
+  res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8' });
+  res.end(`<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>${title} · Alertas Mercado Pago</title>
+</head>
+<body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;font-family:'Segoe UI',system-ui,sans-serif;background:#0b1120;">
+  <div style="width:100%;max-width:420px;background:#fff;border-radius:18px;padding:32px 26px;text-align:center;box-shadow:0 20px 50px rgba(0,0,0,0.35);">
+    <div style="width:52px;height:52px;border-radius:14px;background:linear-gradient(135deg,#00b4ff,#0084c2);color:#fff;font-size:26px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;margin-bottom:16px;">$</div>
+    <h2 style="margin:0 0 10px;font-size:21px;color:${titleColor};">${title}</h2>
+    <p style="margin:0 0 12px;font-size:14.5px;color:#334155;line-height:1.5;">${subtitle}</p>
+    ${extraHtml || ''}
+  </div>
+</body>
+</html>`);
+}
+
+function escapeHtml(s) {
+  return String(s || '').replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
 }
 
 function loadDotEnv(filePath) {

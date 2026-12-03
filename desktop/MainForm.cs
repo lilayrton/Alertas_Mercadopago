@@ -47,6 +47,8 @@ namespace AlertasMP
         private RoundedButton _btnVerifyLicense;
         private Label _lblLicenseInfo;
         private RoundedButton _btnOAuthConnect;
+        private RoundedButton _btnMobileLink;
+        private Label _lblOAuthHint;
         private TextBox _txtVoiceTemplate;
         private RoundedButton _btnSaveVoice;
 
@@ -475,7 +477,7 @@ namespace AlertasMP
             var cardOAuth = new RoundedCard
             {
                 Location = new Point(0, 146),
-                Size = new Size(582, 112),
+                Size = new Size(582, 134),
                 Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
             };
 
@@ -491,34 +493,48 @@ namespace AlertasMP
 
             _btnOAuthConnect = new RoundedButton
             {
-                Text = "Conectar con Mercado Pago",
+                Text = "Conectar en esta PC",
                 FillColor = MpBlue,
                 HoverColor = MpBlueHover,
                 ForeColor = Color.White,
-                Font = new Font("Segoe UI", 10f, FontStyle.Bold),
-                Size = new Size(250, 42),
-                Location = new Point(18, 48)
+                Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
+                Size = new Size(215, 40),
+                Location = new Point(18, 46)
             };
             _btnOAuthConnect.Click += async (s, e) => await StartOAuthFlowAsync();
 
-            var lblOAuthHint = new Label
+            _btnMobileLink = new RoundedButton
             {
-                Text = "Abre tu navegador para iniciar sesión\ny autorizar las alertas en 1 clic.",
-                Font = new Font("Segoe UI", 8.5f),
+                Text = "Vincular desde el celular",
+                FillColor = Color.FromArgb(248, 250, 252),
+                HoverColor = Color.FromArgb(241, 245, 249),
+                BorderColor = Color.FromArgb(203, 213, 225),
+                ForeColor = Color.FromArgb(15, 23, 42),
+                Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
+                Size = new Size(220, 40),
+                Location = new Point(245, 46)
+            };
+            _btnMobileLink.Click += async (s, e) => await StartMobileLinkWaitAsync();
+
+            _lblOAuthHint = new Label
+            {
+                Text = "Usá \"Vincular desde el celular\" para autorizar desde el teléfono del dueño sin abrir Mercado Pago en esta PC.",
+                Font = new Font("Segoe UI", 8.2f),
                 ForeColor = Color.FromArgb(100, 116, 139),
                 BackColor = Color.White,
                 AutoSize = true,
-                Location = new Point(284, 52)
+                Location = new Point(18, 96)
             };
 
             cardOAuth.Controls.Add(lblStep2);
             cardOAuth.Controls.Add(_btnOAuthConnect);
-            cardOAuth.Controls.Add(lblOAuthHint);
+            cardOAuth.Controls.Add(_btnMobileLink);
+            cardOAuth.Controls.Add(_lblOAuthHint);
 
             // Paso 3: Personalizar frase de voz
             var cardVoice = new RoundedCard
             {
-                Location = new Point(0, 272),
+                Location = new Point(0, 294),
                 Size = new Size(582, 102),
                 Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
             };
@@ -653,6 +669,7 @@ namespace AlertasMP
 
             bool hasLicense = !string.IsNullOrWhiteSpace(_config.LicenseKey);
             _btnOAuthConnect.Enabled = hasLicense;
+            _btnMobileLink.Enabled = hasLicense;
             if (hasLicense && !string.IsNullOrWhiteSpace(_config.ClientName))
             {
                 _lblLicenseInfo.ForeColor = StatusGreen;
@@ -721,6 +738,7 @@ namespace AlertasMP
                 _lblLicenseInfo.ForeColor = StatusGreen;
                 _lblLicenseInfo.Text = "✓ Licencia válida: " + res.ClientName;
                 _btnOAuthConnect.Enabled = true;
+                _btnMobileLink.Enabled = true;
                 UpdateAccountHeader();
 
                 if (!string.IsNullOrWhiteSpace(_config.SessionToken))
@@ -737,6 +755,69 @@ namespace AlertasMP
                 _lblLicenseInfo.ForeColor = Color.FromArgb(220, 38, 38);
                 _lblLicenseInfo.Text = res.ErrorMessage;
                 _btnOAuthConnect.Enabled = false;
+                _btnMobileLink.Enabled = false;
+            }
+        }
+
+        private async System.Threading.Tasks.Task StartMobileLinkWaitAsync()
+        {
+            string key = _txtLicenseKey.Text.Trim().ToUpperInvariant();
+            if (string.IsNullOrWhiteSpace(key))
+            {
+                MessageBox.Show("Primero ingresá y validá tu clave de acceso en el Paso 1.", "Falta clave", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            string mobileUrl = _config.ServerUrl.TrimEnd('/') + "/vincular/" + Uri.EscapeDataString(key);
+            try { Clipboard.SetText(mobileUrl); } catch { }
+
+            if (_oauthCts != null) _oauthCts.Cancel();
+            _oauthCts = new CancellationTokenSource(TimeSpan.FromMinutes(15));
+            var ct = _oauthCts.Token;
+
+            _btnMobileLink.Enabled = false;
+            _btnMobileLink.Text = "Esperando celular...";
+            _lblOAuthHint.ForeColor = MpBlue;
+            _lblOAuthHint.Text = "✓ Link copiado: " + mobileUrl + " — Abrilo en el celular del dueño y tocá Autorizar.";
+            UpdateStatusUI("Esperando celular", "Abrí el link copiado en el celular del dueño para autorizar", StatusAmber, false);
+
+            try
+            {
+                while (!ct.IsCancellationRequested)
+                {
+                    var res = await OAuthHelper.VerifyLicenseAsync(_config.ServerUrl, key);
+                    if (res.Ok && !string.IsNullOrWhiteSpace(res.SessionToken))
+                    {
+                        _config.LicenseKey = res.LicenseKey;
+                        _config.ClientName = res.ClientName;
+                        _config.SessionToken = res.SessionToken;
+                        _config.AccountLabel = res.AccountLabel;
+                        _config.Save();
+
+                        UpdateAccountHeader();
+                        _isPaused = false;
+                        UpdatePauseUI();
+                        _monitor.Start(_config);
+                        SelectTab(0);
+                        _trayIcon.ShowBalloonTip(3000, "Cuenta vinculada desde celular", "Ya estás listo para recibir alertas de Mercado Pago.", ToolTipIcon.Info);
+                        break;
+                    }
+                    await System.Threading.Tasks.Task.Delay(3000, ct);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Cancelado o vencido
+            }
+            finally
+            {
+                if (!IsDisposed)
+                {
+                    _btnMobileLink.Enabled = true;
+                    _btnMobileLink.Text = "Vincular desde el celular";
+                    _lblOAuthHint.ForeColor = Color.FromArgb(100, 116, 139);
+                    _lblOAuthHint.Text = "Usá \"Vincular desde el celular\" para autorizar desde el teléfono del dueño sin abrir Mercado Pago en esta PC.";
+                }
             }
         }
 
@@ -759,7 +840,7 @@ namespace AlertasMP
             var result = await OAuthHelper.StartBrowserOAuthAsync(_config.ServerUrl, key, _oauthCts.Token);
 
             _btnOAuthConnect.Enabled = true;
-            _btnOAuthConnect.Text = "Conectar con Mercado Pago";
+            _btnOAuthConnect.Text = "Conectar en esta PC";
 
             if (result.Success)
             {

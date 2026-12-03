@@ -881,7 +881,8 @@
           <td>
             <div class="key-wrap">
               <span class="key-code" title="Copiar clave" onclick="copyKey('${esc(c.license_key)}')">${esc(c.license_key)}</span>
-              <button class="btn-xs btn-xs-slate" title="Copiar mensaje para WhatsApp" onclick="copyWhatsApp('${esc(c.name)}','${esc(c.license_key)}')">WA</button>
+              <button class="btn-xs btn-xs-slate" title="Copiar mensaje completo para WhatsApp" onclick="copyWhatsApp('${esc(c.name)}','${esc(c.license_key)}')">WA</button>
+              <button class="btn-xs btn-xs-slate" title="Copiar link para que el dueño vincule MP desde su celular" onclick="copyMobileLink('${esc(c.license_key)}')">Celular</button>
             </div>
           </td>
           <td>${mpHtml}</td>
@@ -979,10 +980,16 @@
       navigator.clipboard.writeText(key).then(() => toast('Clave copiada: ' + key));
     }
 
+    function copyMobileLink(key) {
+      const linkUrl = location.origin + '/vincular/' + encodeURIComponent(key);
+      navigator.clipboard.writeText(linkUrl).then(() => toast('Link de vinculación desde celular copiado'));
+    }
+
     function copyWhatsApp(name, key) {
       const dlUrl = location.origin + '/descargar';
-      const text = `¡Hola ${name}! Te paso tu acceso a *Alertas Mercado Pago*:\n\n1) Descargá la app desde acá:\n${dlUrl}\n\n2) Tu clave de acceso:\n*${key}*\n\nAbrí AlertasMP.exe, pegá tu clave en el Paso 1 y conectá tu Mercado Pago en el Paso 2. ¡Listo!`;
-      navigator.clipboard.writeText(text).then(() => toast('Mensaje con link de descarga copiado'));
+      const linkUrl = location.origin + '/vincular/' + encodeURIComponent(key);
+      const text = `¡Hola ${name}! Te paso tu acceso a *Alertas Mercado Pago*:\n\n1) En tu *celular*, vinculá tu Mercado Pago desde acá (así no dejás tu cuenta abierta en la compu del negocio):\n${linkUrl}\n\n2) En la *compu del negocio*, descargá la app:\n${dlUrl}\n\n3) Pegá tu clave de acceso y tocá *Validar clave*:\n*${key}*\n\n¡Listo! Ya queda sonando sola.`;
+      navigator.clipboard.writeText(text).then(() => toast('Mensaje completo para WhatsApp copiado'));
     }
 
     function toast(msg, isErr = false) {
