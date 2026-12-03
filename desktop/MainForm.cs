@@ -115,6 +115,7 @@ namespace AlertasMP
             };
             header.Paint += (s, e) =>
             {
+                if (header.ClientRectangle.Width <= 0 || header.ClientRectangle.Height <= 0) return;
                 var g = e.Graphics;
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 using (var grad = new LinearGradientBrush(header.ClientRectangle, Color.FromArgb(15, 23, 42), Color.FromArgb(30, 41, 59), 15f))

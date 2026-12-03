@@ -41,7 +41,19 @@ namespace AlertasMP
 
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                Application.Run(new MainForm(startMinimized));
+                try
+                {
+                    Application.Run(new MainForm(startMinimized));
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(
+                        "Error al iniciar Alertas Mercado Pago:\n\n" + ex.Message,
+                        "Error",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Error
+                    );
+                }
             }
         }
     }

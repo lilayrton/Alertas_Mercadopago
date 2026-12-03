@@ -38,10 +38,11 @@ namespace AlertasMP
 
         public RoundedButton()
         {
-            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
             FillColor = Color.FromArgb(0, 158, 227);
             HoverColor = Color.FromArgb(0, 134, 196);
             BorderColor = Color.Transparent;
+            BackColor = Color.Transparent;
             ForeColor = Color.White;
             Font = new Font("Segoe UI", 9.5f, FontStyle.Bold);
             BorderRadius = 8;
@@ -130,7 +131,7 @@ namespace AlertasMP
 
         public RoundedCard()
         {
-            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
             BorderRadius = 12;
             BorderColor = Color.FromArgb(226, 232, 240);
             CardBackColor = Color.White;
@@ -161,7 +162,7 @@ namespace AlertasMP
 
         public StatusPill()
         {
-            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
             Font = new Font("Segoe UI", 8.5f, FontStyle.Bold);
             Size = new Size(165, 28);
             BackColor = Color.Transparent;
