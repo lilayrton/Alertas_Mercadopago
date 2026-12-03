@@ -811,54 +811,181 @@ namespace AlertasMP
             }
 
             string mobileUrl = _config.ServerUrl.TrimEnd('/') + "/vincular/" + Uri.EscapeDataString(key);
-            try { Clipboard.SetText(mobileUrl); } catch { }
 
             if (_oauthCts != null) _oauthCts.Cancel();
             _oauthCts = new CancellationTokenSource(TimeSpan.FromMinutes(15));
             var ct = _oauthCts.Token;
 
-            _btnMobileLink.Enabled = false;
-            _btnMobileLink.Text = "Esperando celular...";
-            _lblOAuthHint.ForeColor = MpBlue;
-            _lblOAuthHint.Text = "✓ Link copiado: " + mobileUrl + " — Abrilo en el celular del dueño y tocá Autorizar.";
-            UpdateStatusUI("Esperando celular", "Abrí el link copiado en el celular del dueño para autorizar", StatusAmber, false);
-
-            try
+            using (var qrDialog = new Form())
             {
-                while (!ct.IsCancellationRequested)
+                qrDialog.Text = "Vincular desde el celular";
+                qrDialog.FormBorderStyle = FormBorderStyle.FixedDialog;
+                qrDialog.MaximizeBox = false;
+                qrDialog.MinimizeBox = false;
+                qrDialog.StartPosition = FormStartPosition.CenterParent;
+                qrDialog.Size = new Size(390, 470);
+                qrDialog.BackColor = Color.White;
+                qrDialog.Font = new Font("Segoe UI", 9.5f);
+
+                var lblHead = new Label
                 {
-                    var res = await OAuthHelper.VerifyLicenseAsync(_config.ServerUrl, key);
-                    if (res.Ok && !string.IsNullOrWhiteSpace(res.SessionToken))
+                    Text = "Escaneá el QR con tu celular",
+                    Font = new Font("Segoe UI", 13f, FontStyle.Bold),
+                    ForeColor = NavyDark,
+                    TextAlign = ContentAlignment.MiddleCenter,
+                    Dock = DockStyle.Top,
+                    Height = 42,
+                    Padding = new Padding(0, 14, 0, 0)
+                };
+
+                var lblSub = new Label
+                {
+                    Text = "Apuntá la cámara de tu teléfono para autorizar\nMercado Pago sin abrir tu cuenta en esta PC.",
+                    Font = new Font("Segoe UI", 8.8f),
+                    ForeColor = Color.FromArgb(100, 116, 139),
+                    TextAlign = ContentAlignment.MiddleCenter,
+                    Dock = DockStyle.Top,
+                    Height = 42
+                };
+
+                var picQr = new PictureBox
+                {
+                    Size = new Size(230, 230),
+                    Location = new Point(72, 94),
+                    SizeMode = PictureBoxSizeMode.Zoom,
+                    BackColor = Color.FromArgb(248, 250, 252),
+                    BorderStyle = BorderStyle.FixedSingle
+                };
+
+                var lblWaiting = new Label
+                {
+                    Text = "Generando código QR...",
+                    Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+                    ForeColor = MpBlue,
+                    TextAlign = ContentAlignment.MiddleCenter,
+                    Location = new Point(16, 336),
+                    Size = new Size(342, 24)
+                };
+
+                var btnCopy = new RoundedButton
+                {
+                    Text = "Copiar link",
+                    FillColor = Color.FromArgb(248, 250, 252),
+                    HoverColor = Color.FromArgb(241, 245, 249),
+                    BorderColor = Color.FromArgb(203, 213, 225),
+                    ForeColor = NavyDark,
+                    Size = new Size(155, 36),
+                    Location = new Point(26, 374)
+                };
+                btnCopy.Click += (s, e) =>
+                {
+                    try
                     {
-                        _config.LicenseKey = res.LicenseKey;
-                        _config.ClientName = res.ClientName;
-                        _config.SessionToken = res.SessionToken;
-                        _config.AccountLabel = res.AccountLabel;
-                        _config.Save();
-
-                        UpdateAccountHeader();
-                        _isPaused = false;
-                        UpdatePauseUI();
-                        _monitor.Start(_config);
-                        SelectTab(0);
-                        _trayIcon.ShowBalloonTip(3000, "Cuenta vinculada desde celular", "Ya estás listo para recibir alertas de Mercado Pago.", ToolTipIcon.Info);
-                        break;
+                        Clipboard.SetText(mobileUrl);
+                        btnCopy.Text = "✓ Link copiado";
                     }
-                    await System.Threading.Tasks.Task.Delay(3000, ct);
-                }
-            }
-            catch (OperationCanceledException)
-            {
-                // Cancelado o vencido
-            }
-            finally
-            {
-                if (!IsDisposed)
+                    catch { }
+                };
+
+                var btnCancel = new RoundedButton
                 {
-                    _btnMobileLink.Enabled = true;
-                    _btnMobileLink.Text = "Vincular desde el celular";
-                    _lblOAuthHint.ForeColor = Color.FromArgb(100, 116, 139);
-                    _lblOAuthHint.Text = "Usá \"Vincular desde el celular\" para autorizar desde el teléfono del dueño sin abrir Mercado Pago en esta PC.";
+                    Text = "Cancelar",
+                    FillColor = Color.FromArgb(241, 245, 249),
+                    HoverColor = Color.FromArgb(226, 232, 240),
+                    ForeColor = Color.FromArgb(71, 85, 105),
+                    Size = new Size(155, 36),
+                    Location = new Point(193, 374)
+                };
+                btnCancel.Click += (s, e) =>
+                {
+                    _oauthCts.Cancel();
+                    qrDialog.Close();
+                };
+
+                qrDialog.Controls.Add(lblWaiting);
+                qrDialog.Controls.Add(picQr);
+                qrDialog.Controls.Add(btnCopy);
+                qrDialog.Controls.Add(btnCancel);
+                qrDialog.Controls.Add(lblSub);
+                qrDialog.Controls.Add(lblHead);
+
+                qrDialog.FormClosed += (s, e) =>
+                {
+                    try { _oauthCts.Cancel(); } catch { }
+                };
+
+                LicenseVerifyResult linkedResult = null;
+
+                qrDialog.Shown += async (s, e) =>
+                {
+                    // 1. Descargar imagen QR en segundo plano
+                    try
+                    {
+                        string qrApiUrl = "https://api.qrserver.com/v1/create-qr-code/?size=240x240&margin=10&data=" + Uri.EscapeDataString(mobileUrl);
+                        using (var http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(10) })
+                        {
+                            byte[] imgBytes = await http.GetByteArrayAsync(qrApiUrl);
+                            if (!qrDialog.IsDisposed)
+                            {
+                                using (var ms = new System.IO.MemoryStream(imgBytes))
+                                using (var tmp = Image.FromStream(ms))
+                                {
+                                    picQr.Image = new Bitmap(tmp);
+                                }
+                                lblWaiting.Text = "Esperando autorización desde el celular...";
+                            }
+                        }
+                    }
+                    catch
+                    {
+                        if (!qrDialog.IsDisposed)
+                        {
+                            lblWaiting.ForeColor = StatusAmber;
+                            lblWaiting.Text = "No se pudo cargar el QR. Usá \"Copiar link\".";
+                        }
+                    }
+
+                    // 2. Esperar hasta que el dueño autorice en el celular
+                    try
+                    {
+                        while (!ct.IsCancellationRequested && !qrDialog.IsDisposed)
+                        {
+                            var res = await OAuthHelper.VerifyLicenseAsync(_config.ServerUrl, key);
+                            if (res.Ok && !string.IsNullOrWhiteSpace(res.SessionToken))
+                            {
+                                linkedResult = res;
+                                if (!qrDialog.IsDisposed)
+                                {
+                                    qrDialog.DialogResult = DialogResult.OK;
+                                    qrDialog.Close();
+                                }
+                                break;
+                            }
+                            await System.Threading.Tasks.Task.Delay(2500, ct);
+                        }
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        // Cerrado o cancelado
+                    }
+                };
+
+                qrDialog.ShowDialog(this);
+
+                if (linkedResult != null)
+                {
+                    _config.LicenseKey = linkedResult.LicenseKey;
+                    _config.ClientName = linkedResult.ClientName;
+                    _config.SessionToken = linkedResult.SessionToken;
+                    _config.AccountLabel = linkedResult.AccountLabel;
+                    _config.Save();
+
+                    UpdateAccountHeader();
+                    _isPaused = false;
+                    UpdatePauseUI();
+                    _monitor.Start(_config);
+                    SelectTab(0);
+                    _trayIcon.ShowBalloonTip(3000, "Cuenta vinculada desde celular", "Ya estás listo para recibir alertas de Mercado Pago.", ToolTipIcon.Info);
                 }
             }
         }
