@@ -629,7 +629,10 @@ async function pollClientById(clientId) {
   }
 
   const accessToken = await getValidAccessToken(client);
-  const searchUrl = 'https://api.mercadopago.com/v1/payments/search?sort=date_created&criteria=desc&status=approved&range=date_created&begin_date=NOW-1HOURS&end_date=NOW&limit=10';
+  let searchUrl = 'https://api.mercadopago.com/v1/payments/search?sort=date_created&criteria=desc&status=approved&range=date_created&begin_date=NOW-1HOURS&end_date=NOW&limit=15';
+  if (client.mp_user_id) {
+    searchUrl += `&collector.id=${encodeURIComponent(String(client.mp_user_id))}`;
+  }
 
   const resp = await fetch(searchUrl, {
     headers: {
@@ -697,11 +700,27 @@ function emitIfIncomingApproved(client, payment, source) {
 
   const mpUserId = String(client.mp_user_id || '');
   const payerId = payment.payer && payment.payer.id ? String(payment.payer.id) : '';
-  const collectorId = payment.collector_id ? String(payment.collector_id) : '';
+  const collectorId = String(payment.collector_id || (payment.collector && payment.collector.id) || '');
+
+  const poi = payment.point_of_interaction || {};
+  const poiType = String(poi.type || '').toUpperCase();
+  const poiSubType = String(poi.sub_type || '').toUpperCase();
+  const poiUnit = String((poi.business_info && poi.business_info.unit) || '').toLowerCase();
+
+  console.log(`[${source}] Evaluando id=${payment.id} monto=${payment.transaction_amount} op=${payment.operation_type} type=${payment.payment_type_id} collector=${collectorId} payer=${payerId} user=${mpUserId} poi=${poiType}/${poiSubType}/${poiUnit}`);
 
   if (payment.live_mode === false) return;
-  if ((collectorId && collectorId !== mpUserId) || (payerId && payerId === mpUserId && collectorId !== mpUserId)) {
-    console.log(`[${source}] Ignorado saliente id=${payment.id} (${client.name})`);
+
+  // 1. Solo INGRESOS: exigir estrictamente que la cuenta vinculada sea la cobradora (collector_id === mpUserId)
+  // y que no sea un pago/transferencia saliente hecha por la misma cuenta.
+  if (!collectorId || collectorId !== mpUserId || (payerId && payerId === mpUserId)) {
+    console.log(`[${source}] Ignorado (egreso / no es cobrador) id=${payment.id} (${client.name})`);
+    return;
+  }
+
+  // 2. Ignorar cobros con terminal fisica Mercado Pago Point (mantener Transferencias y QR)
+  if (poiType === 'POINT' || poiSubType.includes('POINT') || poiUnit === 'point') {
+    console.log(`[${source}] Ignorado (cobro con Point) id=${payment.id} (${client.name})`);
     return;
   }
 
@@ -709,7 +728,9 @@ function emitIfIncomingApproved(client, payment, source) {
   const payerName = `${payer.first_name || ''} ${payer.last_name || ''}`.trim() || payer.email || 'Cliente';
 
   let paymentType = 'Transferencia / Pago';
-  if (payment.operation_type === 'money_transfer' || payment.payment_type_id === 'bank_transfer') {
+  if (poiType === 'QR_CODE' || poiUnit === 'qr_code' || poiUnit === 'instore') {
+    paymentType = 'Cobro con QR';
+  } else if (payment.operation_type === 'money_transfer' || payment.payment_type_id === 'bank_transfer') {
     paymentType = 'Transferencia';
   } else if (payment.payment_type_id === 'account_money') {
     paymentType = 'Dinero en cuenta / QR';
