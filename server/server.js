@@ -22,7 +22,7 @@ const pendingStates = new Map(); // state -> { localPort, clientId, createdAt }
 const sseClients = new Map();    // clientId -> Set<{ res, mpUserId, connectedAt }>
 const clientCache = new Map();   // clientId -> { client, fetchedAt }
 const recentPaymentIds = new Set();
-const seededUsers = new Map();   // clientId -> seededAt timestamp (ms)
+const seededUsers = new Set();
 const pollingUsers = new Set();
 
 const server = http.createServer(async (req, res) => {
@@ -629,14 +629,13 @@ async function pollClientById(clientId) {
   }
 
   const accessToken = await getValidAccessToken(client);
-  const searchUrl = 'https://api.mercadopago.com/v1/payments/search?sort=date_created&criteria=desc&status=approved&range=date_created&begin_date=NOW-1HOURS&end_date=NOW%2B1HOURS&limit=15';
+  const searchUrl = 'https://api.mercadopago.com/v1/payments/search?sort=date_created&criteria=desc&status=approved&range=date_created&begin_date=NOW-1HOURS&end_date=NOW&limit=10';
 
   const resp = await fetch(searchUrl, {
     headers: {
       Authorization: `Bearer ${accessToken}`,
       Accept: 'application/json'
-    },
-    signal: AbortSignal.timeout(8000)
+    }
   });
 
   if (!resp.ok) {
@@ -652,7 +651,7 @@ async function pollClientById(clientId) {
     for (const p of results) {
       if (p && p.id) recentPaymentIds.add(`${client.id}:${p.id}`);
     }
-    seededUsers.set(client.id, Date.now());
+    seededUsers.add(client.id);
     console.log(`[Poll] Historial inicial cargado para ${client.name} (${results.length} pagos previos ignorados)`);
     return;
   }
@@ -671,49 +670,38 @@ function emitIfIncomingApproved(client, payment, source) {
   recentPaymentIds.add(dedupKey);
   if (recentPaymentIds.size > 5000) recentPaymentIds.clear();
 
-  // Filtro de antiguedad: nunca anunciar transferencias viejas (> 15 minutos)
-  // ni anteriores al primer inicio de sesion del kiosco (sin resetear en micro-reconexiones de Wi-Fi).
+  // Filtro estricto de antiguedad: nunca anunciar transferencias viejas (> 10 minutos)
+  // ni anteriores al momento en que el kiosco abrio la aplicacion.
   const dateStr = payment.date_approved || payment.date_created || '';
   const approvedMs = dateStr ? Date.parse(dateStr) : NaN;
-  const delaySec = !Number.isNaN(approvedMs) ? Math.round((Date.now() - approvedMs) / 1000) : -1;
   if (!Number.isNaN(approvedMs)) {
     const ageMs = Date.now() - approvedMs;
-    if (ageMs > 15 * 60 * 1000) {
-      console.log(`[${source}] Ignorado por antiguo (${delaySec}s) id=${payment.id} (${client.name})`);
+    if (ageMs > 10 * 60 * 1000) {
+      console.log(`[${source}] Ignorado por antiguo (${Math.round(ageMs / 1000)}s) id=${payment.id} (${client.name})`);
       return;
     }
 
-    const seededAt = seededUsers.get(client.id);
-    if (seededAt && approvedMs < seededAt - 15000) {
-      console.log(`[${source}] Ignorado por ser anterior al inicio (${delaySec}s) id=${payment.id} (${client.name})`);
-      return;
+    const entries = sseClients.get(client.id);
+    if (entries && entries.size > 0) {
+      let earliestConnect = Infinity;
+      for (const e of entries) {
+        if (e.connectedAt && e.connectedAt < earliestConnect) earliestConnect = e.connectedAt;
+      }
+      // Tolerancia de 10 segundos por posibles diferencias de reloj con Mercado Pago
+      if (earliestConnect !== Infinity && approvedMs < earliestConnect - 10000) {
+        console.log(`[${source}] Ignorado por ser anterior a la conexion id=${payment.id} (${client.name})`);
+        return;
+      }
     }
   }
 
   const mpUserId = String(client.mp_user_id || '');
   const payerId = payment.payer && payment.payer.id ? String(payment.payer.id) : '';
-  const collectorId = String(payment.collector_id || (payment.collector && payment.collector.id) || '');
-
-  const poi = payment.point_of_interaction || {};
-  const poiType = String(poi.type || '').toUpperCase();
-  const poiSubType = String(poi.sub_type || '').toUpperCase();
-  const poiUnit = String((poi.business_info && poi.business_info.unit) || '').toLowerCase();
-
-  console.log(`[${source}] Evaluando (${client.name}) id=${payment.id} monto=${payment.transaction_amount} delay=${delaySec}s op=${payment.operation_type} type=${payment.payment_type_id} collector=${collectorId} payer=${payerId} user=${mpUserId} poi=${poiType}/${poiSubType}/${poiUnit}`);
+  const collectorId = payment.collector_id ? String(payment.collector_id) : '';
 
   if (payment.live_mode === false) return;
-
-  // 1. Solo INGRESOS: exigir estrictamente que la cuenta vinculada sea la cobradora (collector_id === mpUserId).
-  // Nota: en transferencias recibidas desde otros bancos/billeteras (op=account_fund / INTER_PSP),
-  // Mercado Pago pone collector_id === mpUserId Y tambien payer.id === mpUserId, por eso NO filtramos por payerId.
-  if (!collectorId || collectorId !== mpUserId) {
-    console.log(`[${source}] Ignorado (egreso / no es cobrador) id=${payment.id} (${client.name})`);
-    return;
-  }
-
-  // 2. Ignorar cobros con terminal fisica Mercado Pago Point (mantener Transferencias y QR)
-  if (poiType === 'POINT' || poiSubType.includes('POINT') || poiUnit === 'point') {
-    console.log(`[${source}] Ignorado (cobro con Point) id=${payment.id} (${client.name})`);
+  if ((collectorId && collectorId !== mpUserId) || (payerId && payerId === mpUserId && collectorId !== mpUserId)) {
+    console.log(`[${source}] Ignorado saliente id=${payment.id} (${client.name})`);
     return;
   }
 
@@ -721,9 +709,7 @@ function emitIfIncomingApproved(client, payment, source) {
   const payerName = `${payer.first_name || ''} ${payer.last_name || ''}`.trim() || payer.email || 'Cliente';
 
   let paymentType = 'Transferencia / Pago';
-  if (poiType === 'QR_CODE' || poiUnit === 'qr_code' || poiUnit === 'instore') {
-    paymentType = 'Cobro con QR';
-  } else if (payment.operation_type === 'account_fund' || payment.operation_type === 'money_transfer' || payment.payment_type_id === 'bank_transfer') {
+  if (payment.operation_type === 'money_transfer' || payment.payment_type_id === 'bank_transfer') {
     paymentType = 'Transferencia';
   } else if (payment.payment_type_id === 'account_money') {
     paymentType = 'Dinero en cuenta / QR';
@@ -738,7 +724,7 @@ function emitIfIncomingApproved(client, payment, source) {
 
   if (payload.amount > 0) {
     pushEventToClient(client.id, 'payment', payload);
-    console.log(`[${source}] Alerta $${payload.amount} (delay=${delaySec}s) enviada a ${client.name} (${client.mp_account_label})`);
+    console.log(`[${source}] Alerta $${payload.amount} enviada a ${client.name} (${client.mp_account_label})`);
   }
 }
 
