@@ -129,6 +129,8 @@ async function handleAdminApi(url, req, res) {
       license_key: c.license_key,
       status: c.status,
       expires_at: c.expires_at,
+      device_id: c.device_id || '',
+      device_name: c.device_name || '',
       mp_user_id: c.mp_user_id,
       mp_account_label: c.mp_account_label,
       created_at: c.created_at,
@@ -152,7 +154,7 @@ async function handleAdminApi(url, req, res) {
   }
 
   // Rutas con :id
-  const match = url.pathname.match(/^\/api\/admin\/clients\/([^/]+)(?:\/(extend|toggle|unlink))?$/);
+  const match = url.pathname.match(/^\/api\/admin\/clients\/([^/]+)(?:\/(extend|toggle|unlink|reset-device))?$/);
   if (!match) {
     return sendJson(res, 404, { error: 'Ruta admin no encontrada' });
   }
@@ -210,12 +212,25 @@ async function handleAdminApi(url, req, res) {
     return sendJson(res, 200, { client: updated });
   }
 
+  if (req.method === 'POST' && action === 'reset-device') {
+    clientCache.delete(clientId);
+    disconnectClient(clientId, 'Se liberó la PC desde administración. Validá tu clave nuevamente.');
+    const updated = await store.updateClient(clientId, {
+      device_id: '',
+      device_name: ''
+    });
+    return sendJson(res, 200, { client: updated });
+  }
+
   return sendJson(res, 405, { error: 'Method not allowed' });
 }
 
 async function handleLicenseVerify(req, res) {
   const body = await readJson(req);
   const key = normalizeLicense(body.licenseKey);
+  const deviceId = String(body.deviceId || '').trim();
+  const deviceName = String(body.deviceName || '').trim().slice(0, 60);
+
   if (!key) {
     return sendJson(res, 400, { ok: false, error: 'Ingresá tu clave de acceso.' });
   }
@@ -228,6 +243,24 @@ async function handleLicenseVerify(req, res) {
   const check = isSubscriptionValid(client);
   if (!check.valid) {
     return sendJson(res, 403, { ok: false, error: check.reason });
+  }
+
+  // Candado por PC: 1 clave = 1 computadora
+  if (deviceId) {
+    if (client.device_id && client.device_id !== deviceId) {
+      const boundLabel = client.device_name ? ` (${client.device_name})` : '';
+      return sendJson(res, 403, {
+        ok: false,
+        error: `Esta clave ya está activada en otra computadora${boundLabel}. Contactá al soporte si cambiaste de PC.`
+      });
+    }
+    if (!client.device_id) {
+      await store.updateClient(client.id, {
+        device_id: deviceId,
+        device_name: deviceName || 'PC Windows'
+      });
+      clientCache.delete(client.id);
+    }
   }
 
   return sendJson(res, 200, {
@@ -247,6 +280,7 @@ async function handleAuthLogin(url, res) {
 
   const localPort = Number(url.searchParams.get('local_port') || 0);
   const licenseKey = normalizeLicense(url.searchParams.get('license'));
+  const deviceId = String(url.searchParams.get('device') || '').trim();
 
   if (!localPort || localPort < 1024 || localPort > 65535) {
     return sendHtml(res, 400, 'Parámetro local_port inválido.');
@@ -265,8 +299,15 @@ async function handleAuthLogin(url, res) {
     return res.end();
   }
 
+  if (deviceId && client.device_id && client.device_id !== deviceId) {
+    const localCallback = new URL(`http://127.0.0.1:${localPort}/`);
+    localCallback.searchParams.set('error', 'Esta clave pertenece a otra computadora.');
+    res.writeHead(302, { Location: localCallback.toString() });
+    return res.end();
+  }
+
   const state = crypto.randomBytes(16).toString('hex');
-  pendingStates.set(state, { localPort, clientId: client.id, createdAt: Date.now() });
+  pendingStates.set(state, { localPort, clientId: client.id, deviceId, createdAt: Date.now() });
 
   const cutoff = Date.now() - 20 * 60 * 1000;
   for (const [k, v] of pendingStates.entries()) {
@@ -330,6 +371,11 @@ async function handleAuthCallback(url, res) {
     }
 
     const mpUserId = String(tokenData.user_id || '');
+    // Candado por cuenta de Mercado Pago: no permitir vincular otra cuenta distinta sin que el admin desvincule
+    if (client.mp_user_id && String(client.mp_user_id) !== mpUserId) {
+      throw new Error('Esta licencia ya está vinculada a otra cuenta de Mercado Pago. Pedile al soporte que la desvincule.');
+    }
+
     let accountLabel = mpUserId ? `Cuenta #${mpUserId}` : 'Mercado Pago';
 
     try {
@@ -370,6 +416,7 @@ async function handleAuthCallback(url, res) {
 
 async function handleSseEvents(url, req, res) {
   const sessionToken = url.searchParams.get('session') || '';
+  const deviceId = String(url.searchParams.get('device') || '').trim();
   const client = await store.getBySessionToken(sessionToken);
 
   if (!client || !client.mp_access_token) {
@@ -379,6 +426,20 @@ async function handleSseEvents(url, req, res) {
   const check = isSubscriptionValid(client);
   if (!check.valid) {
     return sendJson(res, 403, { error: check.reason });
+  }
+
+  // Bloquear si intentan copiar config.json a otra computadora
+  if (client.device_id && deviceId && client.device_id !== deviceId) {
+    return sendJson(res, 403, { error: 'Esta licencia pertenece a otra computadora.' });
+  }
+
+  // Solo 1 conexion simultanea por licencia: cerrar conexiones anteriores si hubiera
+  const existing = sseClients.get(client.id);
+  if (existing && existing.size > 0) {
+    for (const old of existing) {
+      try { old.res.end(); } catch { /* ignore */ }
+    }
+    existing.clear();
   }
 
   res.writeHead(200, {

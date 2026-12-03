@@ -874,6 +874,7 @@
               <div>
                 <div class="client-name">${esc(c.name)}</div>
                 ${c.notes ? `<div class="client-note">${esc(c.notes)}</div>` : ''}
+                ${c.device_id ? `<div class="client-note" style="color:var(--brand-hover);">PC: ${esc(c.device_name || 'Vinculada')}</div>` : ''}
               </div>
             </div>
           </td>
@@ -890,6 +891,7 @@
             <div class="act-group">
               <button class="btn-xs btn-xs-green" onclick="extendClient('${c.id}', 30)">+30d</button>
               <button class="btn-xs btn-xs-amber" onclick="toggleClient('${c.id}')">${c.status === 'active' ? 'Pausar' : 'Activar'}</button>
+              ${c.device_id ? `<button class="btn-xs btn-xs-slate" title="Permitir activar en otra computadora" onclick="resetDevice('${c.id}')">Liberar PC</button>` : ''}
               ${c.mp_user_id ? `<button class="btn-xs btn-xs-slate" title="Desvincular Mercado Pago" onclick="unlinkClient('${c.id}')">Desvincular</button>` : ''}
               <button class="btn-xs btn-xs-red" title="Eliminar cliente" onclick="deleteClient('${c.id}', '${esc(c.name)}')">Borrar</button>
             </div>
@@ -943,6 +945,15 @@
         await api(`/api/admin/clients/${id}/toggle`, { method: 'POST' });
         await loadClients();
         toast('Estado actualizado');
+      } catch (err) { toast(err.message, true); }
+    }
+
+    async function resetDevice(id) {
+      if (!confirm('¿Liberar la PC vinculada para que este cliente pueda activar su clave en otra computadora?')) return;
+      try {
+        await api(`/api/admin/clients/${id}/reset-device`, { method: 'POST' });
+        await loadClients();
+        toast('PC liberada correctamente');
       } catch (err) { toast(err.message, true); }
     }
 

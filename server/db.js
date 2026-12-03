@@ -114,6 +114,8 @@ class ClientStore {
       status: 'active',
       expires_at: expiresAt,
       session_token: null,
+      device_id: '',
+      device_name: '',
       mp_user_id: null,
       mp_account_label: '',
       mp_access_token: '',

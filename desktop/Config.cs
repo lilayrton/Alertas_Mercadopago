@@ -1,5 +1,7 @@
 using System;
 using System.IO;
+using System.Security.Cryptography;
+using System.Text;
 using System.Web.Script.Serialization;
 using Microsoft.Win32;
 
@@ -119,6 +121,52 @@ namespace AlertasMP
                 {
                     key.DeleteValue(StartupAppName, false);
                 }
+            }
+        }
+
+        public static string GetDeviceName()
+        {
+            try
+            {
+                return Environment.MachineName ?? "PC-Windows";
+            }
+            catch
+            {
+                return "PC-Windows";
+            }
+        }
+
+        public static string GetDeviceId()
+        {
+            string raw = "";
+            try
+            {
+                using (var key = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64)
+                    .OpenSubKey(@"SOFTWARE\Microsoft\Cryptography", false))
+                {
+                    if (key != null)
+                    {
+                        object v = key.GetValue("MachineGuid");
+                        if (v != null) raw = v.ToString();
+                    }
+                }
+            }
+            catch
+            {
+                // fallback
+            }
+
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                raw = Environment.MachineName + "|" + Environment.UserName + "|" + Environment.OSVersion.VersionString;
+            }
+
+            using (var sha = SHA256.Create())
+            {
+                byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes("AlertasMP::" + raw));
+                var sb = new StringBuilder(32);
+                for (int i = 0; i < 16; i++) sb.Append(hash[i].ToString("x2"));
+                return sb.ToString();
             }
         }
     }

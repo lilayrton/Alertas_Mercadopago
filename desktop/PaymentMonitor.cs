@@ -58,7 +58,9 @@ namespace AlertasMP
         {
             var serializer = new JavaScriptSerializer();
             string cleanUrl = config.ServerUrl.TrimEnd('/');
-            string sseUrl = cleanUrl + "/events?session=" + Uri.EscapeDataString(config.SessionToken);
+            string sseUrl = cleanUrl
+                + "/events?session=" + Uri.EscapeDataString(config.SessionToken)
+                + "&device=" + Uri.EscapeDataString(AppConfig.GetDeviceId());
 
             using (var sseClient = new HttpClient())
             {

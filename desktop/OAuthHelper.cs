@@ -40,7 +40,12 @@ namespace AlertasMP
                 using (var http = new HttpClient { Timeout = TimeSpan.FromSeconds(25) })
                 {
                     var serializer = new JavaScriptSerializer();
-                    string payload = serializer.Serialize(new { licenseKey = (licenseKey ?? "").Trim() });
+                    string payload = serializer.Serialize(new
+                    {
+                        licenseKey = (licenseKey ?? "").Trim(),
+                        deviceId = AppConfig.GetDeviceId(),
+                        deviceName = AppConfig.GetDeviceName()
+                    });
                     var content = new StringContent(payload, Encoding.UTF8, "application/json");
                     using (var resp = await http.PostAsync(cleanServer + "/api/license/verify", content))
                     {
@@ -95,7 +100,10 @@ namespace AlertasMP
                     listener.Prefixes.Add(prefix);
                     listener.Start();
 
-                    string loginUrl = cleanServer + "/auth/login?local_port=" + port + "&license=" + Uri.EscapeDataString((licenseKey ?? "").Trim());
+                    string loginUrl = cleanServer
+                        + "/auth/login?local_port=" + port
+                        + "&license=" + Uri.EscapeDataString((licenseKey ?? "").Trim())
+                        + "&device=" + Uri.EscapeDataString(AppConfig.GetDeviceId());
                     Process.Start(new ProcessStartInfo(loginUrl) { UseShellExecute = true });
 
                     using (ct.Register(() =>
