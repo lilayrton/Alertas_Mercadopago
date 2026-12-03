@@ -17,6 +17,7 @@ $srcFiles = @(
     (Join-Path $PSScriptRoot "desktop\SpeechNotifier.cs"),
     (Join-Path $PSScriptRoot "desktop\OAuthHelper.cs"),
     (Join-Path $PSScriptRoot "desktop\PaymentMonitor.cs"),
+    (Join-Path $PSScriptRoot "desktop\Updater.cs"),
     (Join-Path $PSScriptRoot "desktop\UiControls.cs"),
     (Join-Path $PSScriptRoot "desktop\MainForm.cs")
 )

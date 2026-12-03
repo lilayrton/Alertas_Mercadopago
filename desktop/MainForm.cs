@@ -52,6 +52,8 @@ namespace AlertasMP
         private Label _lblOAuthHint;
         private TextBox _txtVoiceTemplate;
         private RoundedButton _btnSaveVoice;
+        private RoundedButton _btnCheckUpdate;
+        private Label _lblVersion;
 
         // Tray menu item
         private ToolStripMenuItem _trayPauseItem;
@@ -105,6 +107,13 @@ namespace AlertasMP
                 ShowInTaskbar = false;
                 Load += (s, e) => Hide();
             }
+
+            // Chequear actualizaciones en segundo plano unos segundos despues de abrir
+            Load += async (s, e) =>
+            {
+                await System.Threading.Tasks.Task.Delay(4000);
+                if (!IsDisposed) await CheckForUpdatesAsync(true);
+            };
         }
 
         private void BuildUI()
@@ -598,9 +607,43 @@ namespace AlertasMP
             cardVoice.Controls.Add(_txtVoiceTemplate);
             cardVoice.Controls.Add(_btnSaveVoice);
 
+            // Actualizaciones y version
+            var cardUpdate = new RoundedCard
+            {
+                Location = new Point(0, 410),
+                Size = new Size(582, 66),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
+            };
+
+            _lblVersion = new Label
+            {
+                Text = "Versión instalada: v" + AppConfig.AppVersion,
+                Font = new Font("Segoe UI", 9f),
+                ForeColor = Color.FromArgb(71, 85, 105),
+                BackColor = Color.White,
+                AutoSize = true,
+                Location = new Point(18, 24)
+            };
+
+            _btnCheckUpdate = new RoundedButton
+            {
+                Text = "Buscar actualización",
+                FillColor = Color.FromArgb(248, 250, 252),
+                HoverColor = Color.FromArgb(241, 245, 249),
+                BorderColor = Color.FromArgb(203, 213, 225),
+                ForeColor = NavyDark,
+                Size = new Size(165, 34),
+                Location = new Point(391, 16)
+            };
+            _btnCheckUpdate.Click += async (s, e) => await CheckForUpdatesAsync(false);
+
+            cardUpdate.Controls.Add(_lblVersion);
+            cardUpdate.Controls.Add(_btnCheckUpdate);
+
             host.Controls.Add(cardLicense);
             host.Controls.Add(cardOAuth);
             host.Controls.Add(cardVoice);
+            host.Controls.Add(cardUpdate);
         }
 
         private Button CreateNavButton(string text, int x, int width)
@@ -649,6 +692,9 @@ namespace AlertasMP
             _trayPauseItem = new ToolStripMenuItem("Pausar alertas");
             _trayPauseItem.Click += (s, e) => TogglePause();
 
+            var updateItem = new ToolStripMenuItem("Buscar actualización");
+            updateItem.Click += async (s, e) => await CheckForUpdatesAsync(false);
+
             var exitItem = new ToolStripMenuItem("Salir completamente");
             exitItem.Click += (s, e) =>
             {
@@ -659,6 +705,7 @@ namespace AlertasMP
             menu.Items.Add(openItem);
             menu.Items.Add(testItem);
             menu.Items.Add(_trayPauseItem);
+            menu.Items.Add(updateItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(exitItem);
 
@@ -1031,6 +1078,74 @@ namespace AlertasMP
             {
                 UpdateStatusUI("Sin conectar", result.ErrorMessage, StatusGray, false);
                 MessageBox.Show("No se pudo completar la conexión con Mercado Pago.\n\nDetalle: " + result.ErrorMessage, "Error de conexión", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
+        private async System.Threading.Tasks.Task CheckForUpdatesAsync(bool silent)
+        {
+            if (_btnCheckUpdate != null)
+            {
+                _btnCheckUpdate.Enabled = false;
+                _btnCheckUpdate.Text = "Buscando...";
+            }
+
+            var info = await Updater.CheckForUpdateAsync(_config.ServerUrl);
+
+            if (!IsDisposed && _btnCheckUpdate != null)
+            {
+                _btnCheckUpdate.Enabled = true;
+                _btnCheckUpdate.Text = "Buscar actualización";
+            }
+
+            if (IsDisposed) return;
+
+            if (!string.IsNullOrWhiteSpace(info.Error))
+            {
+                if (!silent)
+                {
+                    MessageBox.Show("No se pudo comprobar si hay actualizaciones:\n" + info.Error, "Actualizaciones", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+                return;
+            }
+
+            if (!info.HasUpdate)
+            {
+                if (!silent)
+                {
+                    MessageBox.Show("Ya tenés la última versión instalada (v" + AppConfig.AppVersion + ").", "Actualizaciones", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
+                return;
+            }
+
+            string msg = "Hay una nueva versión disponible: v" + info.LatestVersion + " (actual: v" + AppConfig.AppVersion + ").";
+            if (!string.IsNullOrWhiteSpace(info.Notes))
+            {
+                msg += "\n\nNovedades:\n" + info.Notes;
+            }
+            msg += "\n\n¿Querés actualizar ahora? La aplicación se reiniciará sola en 2 segundos sin perder tu configuración.";
+
+            if (MessageBox.Show(msg, "Nueva actualización disponible", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
+            {
+                if (_btnCheckUpdate != null)
+                {
+                    _btnCheckUpdate.Enabled = false;
+                    _btnCheckUpdate.Text = "Descargando...";
+                }
+
+                string err = await Updater.DownloadAndApplyUpdateAsync(info.DownloadUrl);
+                if (err != null)
+                {
+                    if (!IsDisposed && _btnCheckUpdate != null)
+                    {
+                        _btnCheckUpdate.Enabled = true;
+                        _btnCheckUpdate.Text = "Buscar actualización";
+                    }
+                    MessageBox.Show("No se pudo descargar la actualización:\n" + err, "Error al actualizar", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
+
+                _allowExit = true;
+                Close();
             }
         }
 

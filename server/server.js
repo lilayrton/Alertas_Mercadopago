@@ -46,6 +46,19 @@ const server = http.createServer(async (req, res) => {
       return res.end(html);
     }
 
+    // Consulta de ultima version disponible para auto-actualizacion de AlertasMP.exe
+    if (req.method === 'GET' && url.pathname === '/api/version') {
+      let info = { version: '1.0.0', notes: '' };
+      try {
+        info = JSON.parse(fs.readFileSync(path.join(__dirname, 'version.json'), 'utf8'));
+      } catch { /* fallback */ }
+      return sendJson(res, 200, {
+        version: String(info.version || '1.0.0'),
+        notes: String(info.notes || ''),
+        downloadUrl: `${PUBLIC_URL}/download/AlertasMP.exe`
+      });
+    }
+
     // Descarga directa del ejecutable AlertasMP.exe
     if (req.method === 'GET' && url.pathname === '/download/AlertasMP.exe') {
       const exePath = path.join(__dirname, 'downloads', 'AlertasMP.exe');

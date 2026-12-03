@@ -9,6 +9,9 @@ namespace AlertasMP
 {
     public class AppConfig
     {
+        // Version actual de AlertasMP.exe (subir este numero y server/version.json al publicar mejoras)
+        public const string AppVersion = "1.0.0";
+
         // URL publica de tu servidor en Render
         public const string DefaultServerUrl = "https://alertas-mercadopago.onrender.com";
 
