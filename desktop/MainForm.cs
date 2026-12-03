@@ -20,36 +20,44 @@ namespace AlertasMP
         private CancellationTokenSource _oauthCts;
 
         // Header & status
-        private Panel _statusDot;
-        private Label _lblStatus;
         private Label _lblAccount;
+        private StatusPill _statusPill;
+        private Label _lblStatusDetail;
 
-        // Tabs
-        private TabControl _tabs;
+        // Custom Navigation
+        private Button _navAlerts;
+        private Button _navConfig;
+        private Panel _navIndicator;
+        private Panel _panelAlerts;
+        private Panel _panelConfig;
 
-        // Tab 1: Alertas
-        private Button _btnTogglePause;
-        private Button _btnTestAlert;
-        private Button _btnHideToTray;
+        // View 1: Alertas
+        private RoundedButton _btnTestAlert;
+        private RoundedButton _btnTogglePause;
+        private RoundedButton _btnHideToTray;
+        private RoundedButton _btnClearList;
         private CheckBox _chkVoice;
         private CheckBox _chkChime;
         private CheckBox _chkStartup;
-        private ListView _listPayments;
+        private Label _lblListSummary;
+        private ModernPaymentList _paymentList;
 
-        // Tab 2: Mi Cuenta y Conexion
+        // View 2: Mi Cuenta y Conexion
         private TextBox _txtLicenseKey;
-        private Button _btnVerifyLicense;
+        private RoundedButton _btnVerifyLicense;
         private Label _lblLicenseInfo;
-        private Button _btnOAuthConnect;
+        private RoundedButton _btnOAuthConnect;
         private TextBox _txtVoiceTemplate;
-        private Button _btnSaveVoice;
+        private RoundedButton _btnSaveVoice;
 
         // Tray menu item
         private ToolStripMenuItem _trayPauseItem;
 
+        private static readonly Color NavyDark = Color.FromArgb(15, 23, 42);
         private static readonly Color MpBlue = Color.FromArgb(0, 158, 227);
-        private static readonly Color MpDarkBlue = Color.FromArgb(0, 119, 179);
-        private static readonly Color StatusGreen = Color.FromArgb(0, 166, 80);
+        private static readonly Color MpBlueHover = Color.FromArgb(0, 134, 196);
+        private static readonly Color CanvasBg = Color.FromArgb(241, 245, 249);
+        private static readonly Color StatusGreen = Color.FromArgb(16, 185, 129);
         private static readonly Color StatusAmber = Color.FromArgb(245, 158, 11);
         private static readonly Color StatusGray = Color.FromArgb(148, 163, 184);
 
@@ -62,10 +70,10 @@ namespace AlertasMP
 
             Text = "Alertas Mercado Pago";
             Icon = _appIcon;
-            Size = new Size(580, 520);
-            MinimumSize = new Size(540, 480);
+            Size = new Size(640, 580);
+            MinimumSize = new Size(580, 520);
             StartPosition = FormStartPosition.CenterScreen;
-            BackColor = Color.FromArgb(246, 248, 250);
+            BackColor = CanvasBg;
             Font = new Font("Segoe UI", 9.5f);
 
             BuildUI();
@@ -79,12 +87,13 @@ namespace AlertasMP
             bool hasSession = !string.IsNullOrWhiteSpace(_config.SessionToken);
             if (hasSession)
             {
+                SelectTab(0);
                 _monitor.Start(_config);
             }
             else
             {
-                _tabs.SelectedIndex = 1;
-                UpdateStatusUI("Ingresá tu clave de acceso y conectá Mercado Pago", StatusGray);
+                SelectTab(1);
+                UpdateStatusUI("Sin conectar", "Ingresá tu clave de acceso y conectá tu cuenta de Mercado Pago", StatusGray, false);
             }
 
             if (startMinimized && hasSession)
@@ -97,134 +106,221 @@ namespace AlertasMP
 
         private void BuildUI()
         {
+            // 1. HEADER OSCURO MODERNO CON LOGO Y HEALTHCHECK PILL
             var header = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = 72,
-                BackColor = MpBlue,
-                Padding = new Padding(18, 12, 18, 10)
+                Height = 78,
+                BackColor = NavyDark
+            };
+            header.Paint += (s, e) =>
+            {
+                var g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                using (var grad = new LinearGradientBrush(header.ClientRectangle, Color.FromArgb(15, 23, 42), Color.FromArgb(30, 41, 59), 15f))
+                {
+                    g.FillRectangle(grad, header.ClientRectangle);
+                }
+                // Logo circular azul con $
+                var logoRect = new Rectangle(18, 18, 42, 42);
+                using (var logoBrush = new LinearGradientBrush(logoRect, Color.FromArgb(0, 180, 255), Color.FromArgb(0, 132, 194), 45f))
+                using (var font = new Font("Segoe UI", 19f, FontStyle.Bold, GraphicsUnit.Pixel))
+                using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                {
+                    g.FillEllipse(logoBrush, logoRect);
+                    g.DrawString("$", font, Brushes.White, logoRect, sf);
+                }
             };
 
             var lblTitle = new Label
             {
                 Text = "Alertas Mercado Pago",
                 ForeColor = Color.White,
-                Font = new Font("Segoe UI", 14f, FontStyle.Bold),
+                BackColor = Color.Transparent,
+                Font = new Font("Segoe UI", 13.5f, FontStyle.Bold),
                 AutoSize = true,
-                Location = new Point(16, 10)
+                Location = new Point(72, 16)
             };
 
             _lblAccount = new Label
             {
                 Text = "Sin cuenta vinculada",
-                ForeColor = Color.FromArgb(225, 245, 254),
+                ForeColor = Color.FromArgb(148, 163, 184),
+                BackColor = Color.Transparent,
                 Font = new Font("Segoe UI", 9f),
                 AutoSize = true,
-                Location = new Point(18, 40)
+                Location = new Point(73, 42)
+            };
+
+            _statusPill = new StatusPill
+            {
+                Anchor = AnchorStyles.Top | AnchorStyles.Right,
+                Location = new Point(header.Width - 185, 24)
+            };
+
+            header.Resize += (s, e) =>
+            {
+                _statusPill.Location = new Point(header.Width - _statusPill.Width - 18, 25);
             };
 
             header.Controls.Add(lblTitle);
             header.Controls.Add(_lblAccount);
+            header.Controls.Add(_statusPill);
 
-            var statusBar = new Panel
+            // 2. BARRA DE NAVEGACION LIMPIA + SUB-ESTADO
+            var navBar = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = 36,
-                BackColor = Color.White,
-                Padding = new Padding(16, 8, 16, 8)
+                Height = 46,
+                BackColor = Color.White
             };
-            statusBar.Paint += (s, e) =>
+            navBar.Paint += (s, e) =>
             {
                 using (var pen = new Pen(Color.FromArgb(226, 232, 240)))
                 {
-                    e.Graphics.DrawLine(pen, 0, statusBar.Height - 1, statusBar.Width, statusBar.Height - 1);
+                    e.Graphics.DrawLine(pen, 0, navBar.Height - 1, navBar.Width, navBar.Height - 1);
                 }
             };
 
-            _statusDot = new Panel
-            {
-                Size = new Size(12, 12),
-                Location = new Point(16, 12),
-                BackColor = StatusGray
-            };
-            _statusDot.Paint += (s, e) =>
-            {
-                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                using (var b = new SolidBrush(_statusDot.BackColor))
-                {
-                    e.Graphics.FillEllipse(b, 0, 0, 11, 11);
-                }
-            };
+            _navAlerts = CreateNavButton("Alertas en vivo", 16, 135);
+            _navAlerts.Click += (s, e) => SelectTab(0);
 
-            _lblStatus = new Label
+            _navConfig = CreateNavButton("Mi Cuenta y Conexión", 156, 170);
+            _navConfig.Click += (s, e) => SelectTab(1);
+
+            _navIndicator = new Panel
             {
-                Text = "Iniciando...",
-                ForeColor = Color.FromArgb(51, 65, 85),
-                Font = new Font("Segoe UI", 9f, FontStyle.Regular),
-                AutoSize = true,
-                Location = new Point(36, 9)
+                Height = 3,
+                BackColor = MpBlue,
+                Location = new Point(16, 43),
+                Width = 135
             };
 
-            statusBar.Controls.Add(_statusDot);
-            statusBar.Controls.Add(_lblStatus);
+            _lblStatusDetail = new Label
+            {
+                Text = "",
+                ForeColor = Color.FromArgb(100, 116, 139),
+                Font = new Font("Segoe UI", 8.5f),
+                AutoSize = false,
+                TextAlign = ContentAlignment.MiddleRight,
+                Anchor = AnchorStyles.Top | AnchorStyles.Right,
+                Location = new Point(335, 0),
+                Size = new Size(280, 44)
+            };
+            navBar.Resize += (s, e) =>
+            {
+                _lblStatusDetail.Location = new Point(335, 0);
+                _lblStatusDetail.Width = Math.Max(100, navBar.Width - 353);
+            };
 
-            _tabs = new TabControl
+            navBar.Controls.Add(_navAlerts);
+            navBar.Controls.Add(_navConfig);
+            navBar.Controls.Add(_navIndicator);
+            navBar.Controls.Add(_lblStatusDetail);
+
+            // 3. CONTENEDOR PRINCIPAL
+            var bodyHost = new Panel
             {
                 Dock = DockStyle.Fill,
-                Padding = new Point(14, 6)
+                BackColor = CanvasBg,
+                Padding = new Padding(18, 16, 18, 16)
             };
 
-            var tabAlerts = new TabPage("  Alertas en vivo  ") { BackColor = Color.FromArgb(246, 248, 250), Padding = new Padding(12) };
-            var tabConfig = new TabPage("  Mi Cuenta y Conexión  ") { BackColor = Color.FromArgb(246, 248, 250), Padding = new Padding(12), AutoScroll = true };
+            _panelAlerts = new Panel { Dock = DockStyle.Fill, BackColor = CanvasBg };
+            _panelConfig = new Panel { Dock = DockStyle.Fill, BackColor = CanvasBg, AutoScroll = true, Visible = false };
 
-            BuildAlertsTab(tabAlerts);
-            BuildConfigTab(tabConfig);
+            BuildAlertsView(_panelAlerts);
+            BuildConfigView(_panelConfig);
 
-            _tabs.TabPages.Add(tabAlerts);
-            _tabs.TabPages.Add(tabConfig);
+            bodyHost.Controls.Add(_panelAlerts);
+            bodyHost.Controls.Add(_panelConfig);
 
-            Controls.Add(_tabs);
-            Controls.Add(statusBar);
+            Controls.Add(bodyHost);
+            Controls.Add(navBar);
             Controls.Add(header);
         }
 
-        private void BuildAlertsTab(TabPage tab)
+        private void BuildAlertsView(Panel host)
         {
-            var topPanel = new Panel
+            // Tarjeta de controles rapidos
+            var controlsCard = new RoundedCard
             {
                 Dock = DockStyle.Top,
-                Height = 92,
-                BackColor = Color.White,
-                Padding = new Padding(12)
+                Height = 104,
+                Padding = new Padding(16)
             };
 
-            _btnTestAlert = CreateButton("Probar alerta ($2.000)", MpBlue, Color.White, 165, 34);
-            _btnTestAlert.Location = new Point(12, 12);
+            _btnTestAlert = new RoundedButton
+            {
+                Text = "Probar alerta ($2.000)",
+                FillColor = MpBlue,
+                HoverColor = MpBlueHover,
+                ForeColor = Color.White,
+                Size = new Size(182, 38),
+                Location = new Point(16, 14)
+            };
             _btnTestAlert.Click += (s, e) => TriggerTestPayment();
 
-            _btnTogglePause = CreateButton("Pausar alertas", Color.FromArgb(241, 245, 249), Color.FromArgb(30, 41, 59), 130, 34);
-            _btnTogglePause.Location = new Point(187, 12);
+            _btnTogglePause = new RoundedButton
+            {
+                Text = "Pausar alertas",
+                FillColor = Color.FromArgb(248, 250, 252),
+                HoverColor = Color.FromArgb(241, 245, 249),
+                BorderColor = Color.FromArgb(203, 213, 225),
+                ForeColor = Color.FromArgb(30, 41, 59),
+                Size = new Size(136, 38),
+                Location = new Point(208, 14)
+            };
             _btnTogglePause.Click += (s, e) => TogglePause();
 
-            _btnHideToTray = CreateButton("Dejar en 2do plano", Color.FromArgb(241, 245, 249), Color.FromArgb(30, 41, 59), 150, 34);
-            _btnHideToTray.Location = new Point(327, 12);
+            _btnHideToTray = new RoundedButton
+            {
+                Text = "Minimizar al reloj",
+                FillColor = Color.FromArgb(248, 250, 252),
+                HoverColor = Color.FromArgb(241, 245, 249),
+                BorderColor = Color.FromArgb(203, 213, 225),
+                ForeColor = Color.FromArgb(30, 41, 59),
+                Size = new Size(150, 38),
+                Location = new Point(354, 14)
+            };
             _btnHideToTray.Click += (s, e) => HideToTray();
 
-            _chkVoice = new CheckBox { Text = "Anunciar con voz", AutoSize = true, Location = new Point(14, 58) };
+            _chkVoice = new CheckBox
+            {
+                Text = "Anunciar con voz",
+                AutoSize = true,
+                ForeColor = Color.FromArgb(51, 65, 85),
+                BackColor = Color.White,
+                Location = new Point(18, 66)
+            };
             _chkVoice.CheckedChanged += (s, e) =>
             {
                 _config.VoiceEnabled = _chkVoice.Checked;
                 _config.Save();
             };
 
-            _chkChime = new CheckBox { Text = "Sonido de aviso", AutoSize = true, Location = new Point(155, 58) };
+            _chkChime = new CheckBox
+            {
+                Text = "Sonido de aviso",
+                AutoSize = true,
+                ForeColor = Color.FromArgb(51, 65, 85),
+                BackColor = Color.White,
+                Location = new Point(165, 66)
+            };
             _chkChime.CheckedChanged += (s, e) =>
             {
                 _config.ChimeEnabled = _chkChime.Checked;
                 _config.Save();
             };
 
-            _chkStartup = new CheckBox { Text = "Iniciar con Windows", AutoSize = true, Location = new Point(295, 58) };
+            _chkStartup = new CheckBox
+            {
+                Text = "Iniciar con Windows",
+                AutoSize = true,
+                ForeColor = Color.FromArgb(51, 65, 85),
+                BackColor = Color.White,
+                Location = new Point(310, 66)
+            };
             _chkStartup.CheckedChanged += (s, e) =>
             {
                 try
@@ -237,138 +333,223 @@ namespace AlertasMP
                 }
             };
 
-            topPanel.Controls.Add(_btnTestAlert);
-            topPanel.Controls.Add(_btnTogglePause);
-            topPanel.Controls.Add(_btnHideToTray);
-            topPanel.Controls.Add(_chkVoice);
-            topPanel.Controls.Add(_chkChime);
-            topPanel.Controls.Add(_chkStartup);
+            controlsCard.Controls.Add(_btnTestAlert);
+            controlsCard.Controls.Add(_btnTogglePause);
+            controlsCard.Controls.Add(_btnHideToTray);
+            controlsCard.Controls.Add(_chkVoice);
+            controlsCard.Controls.Add(_chkChime);
+            controlsCard.Controls.Add(_chkStartup);
+
+            // Cabecera del listado + resumen + boton Limpiar
+            var listHeader = new Panel
+            {
+                Dock = DockStyle.Top,
+                Height = 42,
+                BackColor = CanvasBg
+            };
 
             var lblRecent = new Label
             {
-                Text = "Últimas transferencias recibidas en esta sesión:",
-                Dock = DockStyle.Top,
-                Height = 28,
-                TextAlign = ContentAlignment.BottomLeft,
-                ForeColor = Color.FromArgb(71, 85, 105),
-                Font = new Font("Segoe UI", 9f, FontStyle.Bold)
+                Text = "Transferencias recibidas",
+                ForeColor = Color.FromArgb(15, 23, 42),
+                Font = new Font("Segoe UI", 10.5f, FontStyle.Bold),
+                AutoSize = true,
+                Location = new Point(2, 14)
             };
 
-            _listPayments = new ListView
+            _lblListSummary = new Label
             {
-                Dock = DockStyle.Fill,
-                View = View.Details,
-                FullRowSelect = true,
-                GridLines = true,
-                BackColor = Color.White,
-                Font = new Font("Segoe UI", 9.5f)
+                Text = "0 cobros · $ 0,00",
+                ForeColor = Color.FromArgb(100, 116, 139),
+                Font = new Font("Segoe UI", 8.8f, FontStyle.Regular),
+                AutoSize = true,
+                Location = new Point(185, 16)
             };
-            _listPayments.Columns.Add("Hora", 80);
-            _listPayments.Columns.Add("Monto", 125);
-            _listPayments.Columns.Add("Tipo", 145);
-            _listPayments.Columns.Add("Cliente / Origen", 160);
 
-            tab.Controls.Add(_listPayments);
-            tab.Controls.Add(lblRecent);
-            tab.Controls.Add(topPanel);
+            _btnClearList = new RoundedButton
+            {
+                Text = "Limpiar lista",
+                FillColor = Color.White,
+                HoverColor = Color.FromArgb(254, 242, 242),
+                BorderColor = Color.FromArgb(226, 232, 240),
+                ForeColor = Color.FromArgb(100, 116, 139),
+                Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+                BorderRadius = 7,
+                Size = new Size(98, 28),
+                Anchor = AnchorStyles.Top | AnchorStyles.Right,
+                Location = new Point(listHeader.Width - 100, 10)
+            };
+            listHeader.Resize += (s, e) =>
+            {
+                _btnClearList.Location = new Point(listHeader.Width - _btnClearList.Width - 2, 10);
+            };
+            _btnClearList.Click += (s, e) =>
+            {
+                _paymentList.ClearPayments();
+                UpdateListSummary();
+            };
+
+            listHeader.Controls.Add(lblRecent);
+            listHeader.Controls.Add(_lblListSummary);
+            listHeader.Controls.Add(_btnClearList);
+
+            // Listado moderno de tarjetas
+            _paymentList = new ModernPaymentList
+            {
+                Dock = DockStyle.Fill
+            };
+
+            host.Controls.Add(_paymentList);
+            host.Controls.Add(listHeader);
+            host.Controls.Add(controlsCard);
         }
 
-        private void BuildConfigTab(TabPage tab)
+        private void BuildConfigView(Panel host)
         {
             // Paso 1: Clave de acceso
-            var grpLicense = new GroupBox
+            var cardLicense = new RoundedCard
             {
-                Text = "  Paso 1: Ingresá tu Clave de Acceso  ",
-                Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
+                Location = new Point(0, 0),
+                Size = new Size(582, 132),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
+            };
+
+            var lblStep1 = new Label
+            {
+                Text = "1. Clave de acceso (Suscripción)",
+                Font = new Font("Segoe UI", 10.5f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(15, 23, 42),
-                Location = new Point(12, 10),
-                Size = new Size(515, 118),
-                BackColor = Color.White
+                BackColor = Color.White,
+                AutoSize = true,
+                Location = new Point(18, 14)
             };
 
             var lblLicHelp = new Label
             {
                 Text = "Pegá la clave que recibiste al contratar el servicio (ej: MP-7K4P-92XF):",
                 Font = new Font("Segoe UI", 8.5f),
-                ForeColor = Color.FromArgb(71, 85, 105),
+                ForeColor = Color.FromArgb(100, 116, 139),
+                BackColor = Color.White,
                 AutoSize = true,
-                Location = new Point(14, 26)
+                Location = new Point(18, 38)
             };
 
             _txtLicenseKey = new TextBox
             {
-                Location = new Point(14, 52),
-                Width = 320,
+                Location = new Point(18, 64),
+                Width = 365,
                 CharacterCasing = CharacterCasing.Upper,
-                Font = new Font("Consolas", 11f, FontStyle.Bold)
+                Font = new Font("Consolas", 11.5f, FontStyle.Bold),
+                BorderStyle = BorderStyle.FixedSingle
             };
 
-            _btnVerifyLicense = CreateButton("Validar clave", MpDarkBlue, Color.White, 155, 30);
-            _btnVerifyLicense.Location = new Point(345, 51);
+            _btnVerifyLicense = new RoundedButton
+            {
+                Text = "Validar clave",
+                FillColor = NavyDark,
+                HoverColor = Color.FromArgb(30, 41, 59),
+                ForeColor = Color.White,
+                Size = new Size(160, 32),
+                Location = new Point(396, 62)
+            };
             _btnVerifyLicense.Click += async (s, e) => await VerifyLicenseAsync();
 
             _lblLicenseInfo = new Label
             {
                 Text = "",
-                Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+                Font = new Font("Segoe UI", 8.8f, FontStyle.Bold),
                 ForeColor = StatusGreen,
+                BackColor = Color.White,
                 AutoSize = true,
-                Location = new Point(14, 88)
+                Location = new Point(18, 102)
             };
 
-            grpLicense.Controls.Add(lblLicHelp);
-            grpLicense.Controls.Add(_txtLicenseKey);
-            grpLicense.Controls.Add(_btnVerifyLicense);
-            grpLicense.Controls.Add(_lblLicenseInfo);
+            cardLicense.Controls.Add(lblStep1);
+            cardLicense.Controls.Add(lblLicHelp);
+            cardLicense.Controls.Add(_txtLicenseKey);
+            cardLicense.Controls.Add(_btnVerifyLicense);
+            cardLicense.Controls.Add(_lblLicenseInfo);
 
             // Paso 2: Conectar Mercado Pago
-            var grpOAuth = new GroupBox
+            var cardOAuth = new RoundedCard
             {
-                Text = "  Paso 2: Conectá tu cuenta de Mercado Pago  ",
-                Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
-                ForeColor = Color.FromArgb(15, 23, 42),
-                Location = new Point(12, 138),
-                Size = new Size(515, 110),
-                BackColor = Color.White
+                Location = new Point(0, 146),
+                Size = new Size(582, 112),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
             };
 
-            _btnOAuthConnect = CreateButton("Conectar con Mercado Pago", MpBlue, Color.White, 245, 42);
-            _btnOAuthConnect.Location = new Point(14, 34);
-            _btnOAuthConnect.Font = new Font("Segoe UI", 10f, FontStyle.Bold);
+            var lblStep2 = new Label
+            {
+                Text = "2. Vincular cuenta de Mercado Pago",
+                Font = new Font("Segoe UI", 10.5f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(15, 23, 42),
+                BackColor = Color.White,
+                AutoSize = true,
+                Location = new Point(18, 14)
+            };
+
+            _btnOAuthConnect = new RoundedButton
+            {
+                Text = "Conectar con Mercado Pago",
+                FillColor = MpBlue,
+                HoverColor = MpBlueHover,
+                ForeColor = Color.White,
+                Font = new Font("Segoe UI", 10f, FontStyle.Bold),
+                Size = new Size(250, 42),
+                Location = new Point(18, 48)
+            };
             _btnOAuthConnect.Click += async (s, e) => await StartOAuthFlowAsync();
 
             var lblOAuthHint = new Label
             {
-                Text = "Se abrirá tu navegador para iniciar\nsesión y autorizar de forma segura.",
+                Text = "Abre tu navegador para iniciar sesión\ny autorizar las alertas en 1 clic.",
                 Font = new Font("Segoe UI", 8.5f),
                 ForeColor = Color.FromArgb(100, 116, 139),
+                BackColor = Color.White,
                 AutoSize = true,
-                Location = new Point(272, 38)
+                Location = new Point(284, 52)
             };
 
-            grpOAuth.Controls.Add(_btnOAuthConnect);
-            grpOAuth.Controls.Add(lblOAuthHint);
+            cardOAuth.Controls.Add(lblStep2);
+            cardOAuth.Controls.Add(_btnOAuthConnect);
+            cardOAuth.Controls.Add(lblOAuthHint);
 
-            // Paso 3: Personalizar mensaje de voz
-            var grpVoice = new GroupBox
+            // Paso 3: Personalizar frase de voz
+            var cardVoice = new RoundedCard
             {
-                Text = "  Mensaje de voz (opcional)  ",
-                Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
+                Location = new Point(0, 272),
+                Size = new Size(582, 102),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
+            };
+
+            var lblStep3 = new Label
+            {
+                Text = "3. Frase de voz personalizada (usá {monto})",
+                Font = new Font("Segoe UI", 10f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(15, 23, 42),
-                Location = new Point(12, 258),
-                Size = new Size(515, 82),
-                BackColor = Color.White
+                BackColor = Color.White,
+                AutoSize = true,
+                Location = new Point(18, 14)
             };
 
             _txtVoiceTemplate = new TextBox
             {
-                Location = new Point(14, 34),
-                Width = 320,
-                Font = new Font("Segoe UI", 9.5f)
+                Location = new Point(18, 48),
+                Width = 365,
+                Font = new Font("Segoe UI", 10f),
+                BorderStyle = BorderStyle.FixedSingle
             };
 
-            _btnSaveVoice = CreateButton("Guardar y probar", Color.FromArgb(241, 245, 249), Color.FromArgb(30, 41, 59), 155, 30);
-            _btnSaveVoice.Location = new Point(345, 32);
+            _btnSaveVoice = new RoundedButton
+            {
+                Text = "Guardar y probar",
+                FillColor = Color.FromArgb(248, 250, 252),
+                HoverColor = Color.FromArgb(241, 245, 249),
+                BorderColor = Color.FromArgb(203, 213, 225),
+                ForeColor = Color.FromArgb(30, 41, 59),
+                Size = new Size(160, 32),
+                Location = new Point(396, 46)
+            };
             _btnSaveVoice.Click += (s, e) =>
             {
                 _config.VoiceTemplate = _txtVoiceTemplate.Text.Trim();
@@ -381,12 +562,45 @@ namespace AlertasMP
                 _notifier.AnnouncePayment(2000m, _config.VoiceTemplate, _config.ChimeEnabled, _config.VoiceEnabled);
             };
 
-            grpVoice.Controls.Add(_txtVoiceTemplate);
-            grpVoice.Controls.Add(_btnSaveVoice);
+            cardVoice.Controls.Add(lblStep3);
+            cardVoice.Controls.Add(_txtVoiceTemplate);
+            cardVoice.Controls.Add(_btnSaveVoice);
 
-            tab.Controls.Add(grpLicense);
-            tab.Controls.Add(grpOAuth);
-            tab.Controls.Add(grpVoice);
+            host.Controls.Add(cardLicense);
+            host.Controls.Add(cardOAuth);
+            host.Controls.Add(cardVoice);
+        }
+
+        private Button CreateNavButton(string text, int x, int width)
+        {
+            var btn = new Button
+            {
+                Text = text,
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.White,
+                ForeColor = Color.FromArgb(100, 116, 139),
+                Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
+                Location = new Point(x, 0),
+                Size = new Size(width, 43),
+                Cursor = Cursors.Hand,
+                TabStop = false
+            };
+            btn.FlatAppearance.BorderSize = 0;
+            btn.FlatAppearance.MouseOverBackColor = Color.FromArgb(248, 250, 252);
+            return btn;
+        }
+
+        private void SelectTab(int index)
+        {
+            bool isAlerts = index == 0;
+            _panelAlerts.Visible = isAlerts;
+            _panelConfig.Visible = !isAlerts;
+
+            _navAlerts.ForeColor = isAlerts ? MpBlue : Color.FromArgb(100, 116, 139);
+            _navConfig.ForeColor = !isAlerts ? MpBlue : Color.FromArgb(100, 116, 139);
+
+            _navIndicator.Location = isAlerts ? new Point(_navAlerts.Left, 43) : new Point(_navConfig.Left, 43);
+            _navIndicator.Width = isAlerts ? _navAlerts.Width : _navConfig.Width;
         }
 
         private NotifyIcon BuildTrayIcon()
@@ -441,28 +655,36 @@ namespace AlertasMP
             if (hasLicense && !string.IsNullOrWhiteSpace(_config.ClientName))
             {
                 _lblLicenseInfo.ForeColor = StatusGreen;
-                _lblLicenseInfo.Text = "Licencia activa: " + _config.ClientName;
+                _lblLicenseInfo.Text = "✓ Licencia activa: " + _config.ClientName;
             }
 
             UpdateAccountHeader();
+            UpdateListSummary();
         }
 
         private void UpdateAccountHeader()
         {
             if (!string.IsNullOrWhiteSpace(_config.SessionToken))
             {
-                string parts = string.IsNullOrWhiteSpace(_config.ClientName) ? "" : _config.ClientName + " · ";
+                string parts = string.IsNullOrWhiteSpace(_config.ClientName) ? "" : _config.ClientName + "  ·  ";
                 string acc = string.IsNullOrWhiteSpace(_config.AccountLabel) ? "Mercado Pago" : _config.AccountLabel;
                 _lblAccount.Text = parts + "MP: " + acc;
             }
             else if (!string.IsNullOrWhiteSpace(_config.ClientName))
             {
-                _lblAccount.Text = _config.ClientName + " (falta conectar Mercado Pago)";
+                _lblAccount.Text = _config.ClientName + " · Falta conectar Mercado Pago";
             }
             else
             {
                 _lblAccount.Text = "Sin cuenta vinculada";
             }
+        }
+
+        private void UpdateListSummary()
+        {
+            int n = _paymentList.Count;
+            string word = n == 1 ? "cobro" : "cobros";
+            _lblListSummary.Text = n + " " + word + "  ·  Total: " + SpeechNotifier.FormatAmountDisplay(_paymentList.TotalAmount);
         }
 
         private async System.Threading.Tasks.Task VerifyLicenseAsync()
@@ -505,7 +727,7 @@ namespace AlertasMP
                     _isPaused = false;
                     UpdatePauseUI();
                     _monitor.Start(_config);
-                    _tabs.SelectedIndex = 0;
+                    SelectTab(0);
                     _trayIcon.ShowBalloonTip(3000, "Sesión recuperada", "Tu cuenta de Mercado Pago ya está conectada.", ToolTipIcon.Info);
                 }
             }
@@ -531,7 +753,7 @@ namespace AlertasMP
 
             _btnOAuthConnect.Enabled = false;
             _btnOAuthConnect.Text = "Esperando autorización...";
-            UpdateStatusUI("Completá el inicio de sesión en tu navegador...", StatusAmber);
+            UpdateStatusUI("Autorizando...", "Completá el inicio de sesión en tu navegador", StatusAmber, false);
 
             var result = await OAuthHelper.StartBrowserOAuthAsync(_config.ServerUrl, key, _oauthCts.Token);
 
@@ -550,13 +772,13 @@ namespace AlertasMP
                 _isPaused = false;
                 UpdatePauseUI();
                 _monitor.Start(_config);
-                _tabs.SelectedIndex = 0;
+                SelectTab(0);
 
                 _trayIcon.ShowBalloonTip(3000, "Cuenta conectada", "Ya estás listo para recibir alertas de Mercado Pago.", ToolTipIcon.Info);
             }
             else
             {
-                UpdateStatusUI("No se pudo conectar: " + result.ErrorMessage, StatusGray);
+                UpdateStatusUI("Sin conectar", result.ErrorMessage, StatusGray, false);
                 MessageBox.Show("No se pudo completar la conexión con Mercado Pago.\n\nDetalle: " + result.ErrorMessage, "Error de conexión", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         }
@@ -582,7 +804,7 @@ namespace AlertasMP
             if (_isPaused)
             {
                 _monitor.Stop();
-                UpdateStatusUI("Alertas en pausa", StatusAmber);
+                UpdateStatusUI("En pausa", "Alertas pausadas manualmente", StatusAmber, false);
             }
             else
             {
@@ -607,19 +829,43 @@ namespace AlertasMP
 
             if (_isPaused)
             {
-                UpdateStatusUI("Alertas en pausa", StatusAmber);
+                UpdateStatusUI("En pausa", "Alertas pausadas manualmente", StatusAmber, false);
                 return;
             }
 
-            UpdateStatusUI(text, connected ? StatusGreen : StatusAmber);
+            if (connected)
+            {
+                UpdateStatusUI("En vivo", "Conectado en tiempo real", StatusGreen, true);
+            }
+            else
+            {
+                string shortLabel = text.Contains("Suscripción") ? "Suscripción inactiva" : "Reconectando...";
+                UpdateStatusUI(shortLabel, text, StatusAmber, false);
+            }
         }
 
-        private void UpdateStatusUI(string text, Color dotColor)
+        private void UpdateStatusUI(string pillText, string detailText, Color dotColor, bool isOnline)
         {
-            _lblStatus.Text = text;
-            _statusDot.BackColor = dotColor;
-            _statusDot.Invalidate();
-            string trayTip = "Alertas MP: " + text;
+            Color pillBg = isOnline
+                ? Color.FromArgb(6, 78, 59)
+                : dotColor == StatusAmber
+                    ? Color.FromArgb(120, 53, 15)
+                    : Color.FromArgb(51, 65, 85);
+
+            Color pillFg = isOnline
+                ? Color.FromArgb(167, 243, 208)
+                : dotColor == StatusAmber
+                    ? Color.FromArgb(254, 243, 199)
+                    : Color.FromArgb(203, 213, 225);
+
+            _statusPill.SetState(pillText, dotColor, pillBg, pillFg);
+            if (_statusPill.Parent != null)
+            {
+                _statusPill.Location = new Point(_statusPill.Parent.Width - _statusPill.Width - 18, 25);
+            }
+
+            _lblStatusDetail.Text = detailText;
+            string trayTip = "Alertas MP · " + pillText;
             _trayIcon.Text = trayTip.Length > 63 ? trayTip.Substring(0, 63) : trayTip;
         }
 
@@ -632,19 +878,10 @@ namespace AlertasMP
                 return;
             }
 
+            _paymentList.AddPayment(ev);
+            UpdateListSummary();
+
             string amountDisplay = SpeechNotifier.FormatAmountDisplay(ev.Amount);
-
-            var item = new ListViewItem(ev.Timestamp.ToString("HH:mm:ss"));
-            item.SubItems.Add(amountDisplay);
-            item.SubItems.Add(string.IsNullOrWhiteSpace(ev.PaymentType) ? "Transferencia" : ev.PaymentType);
-            item.SubItems.Add(string.IsNullOrWhiteSpace(ev.PayerName) ? "Cliente" : ev.PayerName);
-            _listPayments.Items.Insert(0, item);
-
-            if (_listPayments.Items.Count > 50)
-            {
-                _listPayments.Items.RemoveAt(_listPayments.Items.Count - 1);
-            }
-
             _notifier.AnnouncePayment(ev.Amount, _config.VoiceTemplate, _config.ChimeEnabled, _config.VoiceEnabled);
 
             string body = "Recibiste " + amountDisplay;
@@ -694,23 +931,6 @@ namespace AlertasMP
             _trayIcon.Visible = false;
             _trayIcon.Dispose();
             base.OnFormClosing(e);
-        }
-
-        private static Button CreateButton(string text, Color bg, Color fg, int width, int height)
-        {
-            var btn = new Button
-            {
-                Text = text,
-                BackColor = bg,
-                ForeColor = fg,
-                FlatStyle = FlatStyle.Flat,
-                Size = new Size(width, height),
-                Cursor = Cursors.Hand,
-                Font = new Font("Segoe UI", 9f, FontStyle.Bold)
-            };
-            btn.FlatAppearance.BorderColor = Color.FromArgb(203, 213, 225);
-            btn.FlatAppearance.BorderSize = bg == MpBlue || bg == MpDarkBlue ? 0 : 1;
-            return btn;
         }
 
         private static Icon CreateAppIcon()
