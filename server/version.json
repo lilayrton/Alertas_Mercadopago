@@ -1,4 +1,4 @@
 {
-  "version": "1.0.0",
-  "notes": "Versión inicial con alertas en vivo, QR para vincular desde celular y actualización automática."
+  "version": "1.0.1",
+  "notes": "Reconexión automática garantizada cuando se corta la conexión de red o se reinicia el servidor (watchdog de 60s)."
 }

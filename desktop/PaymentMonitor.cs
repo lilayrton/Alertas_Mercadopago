@@ -73,10 +73,12 @@ namespace AlertasMP
                     {
                         NotifyStatus("Conectando con el servidor de alertas...", false);
                         using (var req = new HttpRequestMessage(HttpMethod.Get, sseUrl))
+                        using (var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
                         {
+                            connectCts.CancelAfter(15000);
                             req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
 
-                            using (var resp = await sseClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct))
+                            using (var resp = await sseClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, connectCts.Token))
                             {
                                 if (!resp.IsSuccessStatusCode)
                                 {
@@ -107,7 +109,18 @@ namespace AlertasMP
                                         string currentEvent = "message";
                                         while (!ct.IsCancellationRequested)
                                         {
-                                            string line = await reader.ReadLineAsync();
+                                            // El servidor envia ": ping" cada 25s. Si pasan 60s sin datos,
+                                            // el socket TCP murio en silencio -> cerrar y reconectar automaticamente.
+                                            var readTask = reader.ReadLineAsync();
+                                            var timeoutTask = Task.Delay(60000, ct);
+                                            var finished = await Task.WhenAny(readTask, timeoutTask);
+                                            if (finished != readTask)
+                                            {
+                                                NotifyStatus("Conexión interrumpida, reconectando...", false);
+                                                break;
+                                            }
+
+                                            string line = await readTask;
                                             if (line == null) break;
 
                                             if (line.StartsWith("event:"))
@@ -157,7 +170,8 @@ namespace AlertasMP
                     }
                     catch (OperationCanceledException)
                     {
-                        break;
+                        if (ct.IsCancellationRequested) break;
+                        NotifyStatus("Tiempo de espera agotado, reconectando...", false);
                     }
                     catch
                     {
@@ -170,7 +184,8 @@ namespace AlertasMP
                     }
                     catch (OperationCanceledException)
                     {
-                        break;
+                        if (ct.IsCancellationRequested) break;
+                        NotifyStatus("Tiempo de espera agotado, reconectando...", false);
                     }
                 }
             }
