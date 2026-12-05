@@ -1,4 +1,4 @@
 {
-  "version": "1.0.1",
-  "notes": "Reconexión automática garantizada cuando se corta la conexión de red o se reinicia el servidor (watchdog de 60s)."
+  "version": "1.0.2",
+  "notes": "Reconexión instantánea en 0,5 segundos tras microcortes de red o del servidor."
 }

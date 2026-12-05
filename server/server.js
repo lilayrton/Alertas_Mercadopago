@@ -19,8 +19,9 @@ const store = new ClientStore();
 
 // Estado en memoria de conexiones activas
 const pendingStates = new Map(); // state -> { localPort, clientId, createdAt }
-const sseClients = new Map();    // clientId -> Set<{ res, mpUserId, connectedAt }>
-const clientCache = new Map();   // clientId -> { client, fetchedAt }
+const sseClients = new Map();        // clientId -> Set<{ res, mpUserId, connectedAt }>
+const clientSessionStart = new Map(); // clientId -> { startedAt, lastDisconnectedAt }
+const clientCache = new Map();       // clientId -> { client, fetchedAt }
 const recentPaymentIds = new Set();
 const seededUsers = new Set();
 const pollingUsers = new Set();
@@ -537,7 +538,15 @@ async function handleSseEvents(url, req, res) {
 
   res.write(`event: connected\ndata: ${JSON.stringify({ account: client.mp_account_label, clientName: client.name })}\n\n`);
 
-  const entry = { res, mpUserId: String(client.mp_user_id || ''), connectedAt: Date.now() };
+  const now = Date.now();
+  const prevSession = clientSessionStart.get(client.id);
+  if (!prevSession || (prevSession.lastDisconnectedAt && now - prevSession.lastDisconnectedAt > 5 * 60 * 1000)) {
+    clientSessionStart.set(client.id, { startedAt: now, lastDisconnectedAt: 0 });
+  } else {
+    prevSession.lastDisconnectedAt = 0;
+  }
+
+  const entry = { res, mpUserId: String(client.mp_user_id || ''), connectedAt: now };
   if (!sseClients.has(client.id)) {
     sseClients.set(client.id, new Set());
   }
@@ -556,7 +565,11 @@ async function handleSseEvents(url, req, res) {
     const set = sseClients.get(client.id);
     if (set) {
       set.delete(entry);
-      if (set.size === 0) sseClients.delete(client.id);
+      if (set.size === 0) {
+        sseClients.delete(client.id);
+        const sess = clientSessionStart.get(client.id);
+        if (sess) sess.lastDisconnectedAt = Date.now();
+      }
     }
     console.log(`[SSE] Desconectado: ${client.name}`);
   });
@@ -635,7 +648,8 @@ async function pollClientById(clientId) {
     headers: {
       Authorization: `Bearer ${accessToken}`,
       Accept: 'application/json'
-    }
+    },
+    signal: AbortSignal.timeout(4500)
   });
 
   if (!resp.ok) {
@@ -681,17 +695,12 @@ function emitIfIncomingApproved(client, payment, source) {
       return;
     }
 
-    const entries = sseClients.get(client.id);
-    if (entries && entries.size > 0) {
-      let earliestConnect = Infinity;
-      for (const e of entries) {
-        if (e.connectedAt && e.connectedAt < earliestConnect) earliestConnect = e.connectedAt;
-      }
-      // Tolerancia de 10 segundos por posibles diferencias de reloj con Mercado Pago
-      if (earliestConnect !== Infinity && approvedMs < earliestConnect - 10000) {
-        console.log(`[${source}] Ignorado por ser anterior a la conexion id=${payment.id} (${client.name})`);
-        return;
-      }
+    const sess = clientSessionStart.get(client.id);
+    // Tolerancia de 10 segundos por posibles diferencias de reloj con Mercado Pago
+    // No se resetea en microcortes de Render (< 5 min) para no descartar cobros reales.
+    if (sess && sess.startedAt && approvedMs < sess.startedAt - 10000) {
+      console.log(`[${source}] Ignorado por ser anterior a la conexion id=${payment.id} (${client.name})`);
+      return;
     }
   }
 

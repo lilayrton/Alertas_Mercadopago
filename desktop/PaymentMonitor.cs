@@ -65,10 +65,12 @@ namespace AlertasMP
             using (var sseClient = new HttpClient())
             {
                 sseClient.Timeout = Timeout.InfiniteTimeSpan;
+                int consecutiveFailures = 0;
 
                 while (!ct.IsCancellationRequested)
                 {
-                    int retryDelayMs = 4000;
+                    int retryDelayMs = consecutiveFailures == 0 ? 500 : (consecutiveFailures == 1 ? 2000 : 4000);
+                    bool connectedThisAttempt = false;
                     try
                     {
                         NotifyStatus("Conectando con el servidor de alertas...", false);
@@ -82,6 +84,7 @@ namespace AlertasMP
                             {
                                 if (!resp.IsSuccessStatusCode)
                                 {
+                                    consecutiveFailures++;
                                     string errBody = await resp.Content.ReadAsStringAsync();
                                     string msg = ExtractError(serializer, errBody);
 
@@ -98,10 +101,14 @@ namespace AlertasMP
                                     else
                                     {
                                         NotifyStatus("Servidor iniciando (" + (int)resp.StatusCode + "), reintentando...", false);
+                                        retryDelayMs = consecutiveFailures == 1 ? 2000 : 4000;
                                     }
                                 }
                                 else
                                 {
+                                    connectedThisAttempt = true;
+                                    consecutiveFailures = 0;
+                                    retryDelayMs = 500;
                                     NotifyStatus("Conectado en tiempo real - Esperando transferencias", true);
                                     using (var stream = await resp.Content.ReadAsStreamAsync())
                                     using (var reader = new StreamReader(stream))
@@ -171,10 +178,14 @@ namespace AlertasMP
                     catch (OperationCanceledException)
                     {
                         if (ct.IsCancellationRequested) break;
+                        if (!connectedThisAttempt) consecutiveFailures++;
+                        retryDelayMs = consecutiveFailures == 0 ? 500 : (consecutiveFailures == 1 ? 2000 : 4000);
                         NotifyStatus("Tiempo de espera agotado, reconectando...", false);
                     }
                     catch
                     {
+                        if (!connectedThisAttempt) consecutiveFailures++;
+                        retryDelayMs = consecutiveFailures == 0 ? 500 : (consecutiveFailures == 1 ? 2000 : 4000);
                         NotifyStatus("Reconectando al servidor de alertas...", false);
                     }
 
