@@ -79,11 +79,74 @@ namespace AlertasMP
             long whole = (long)Math.Truncate(rounded);
             int cents = (int)Math.Round((rounded - whole) * 100);
 
+            string wholeWords = NumberToSpanish(whole, true);
+            string pesoUnit = whole == 1 ? " peso" : (whole >= 1000000 && whole % 1000000 == 0 ? " de pesos" : " pesos");
+
             if (cents == 0)
             {
-                return whole.ToString(CultureInfo.InvariantCulture) + " pesos";
+                return wholeWords + pesoUnit;
             }
-            return whole.ToString(CultureInfo.InvariantCulture) + " pesos con " + cents.ToString(CultureInfo.InvariantCulture) + " centavos";
+
+            string centsWords = NumberToSpanish(cents, true);
+            string centUnit = cents == 1 ? " centavo" : " centavos";
+            return wholeWords + pesoUnit + " con " + centsWords + centUnit;
+        }
+
+        public static string NumberToSpanish(long n, bool apocopate = false)
+        {
+            if (n < 0) return "menos " + NumberToSpanish(-n, apocopate);
+            if (n == 0) return "cero";
+
+            if (n < 30)
+            {
+                string[] under30 = {
+                    "", "uno", "dos", "tres", "cuatro", "cinco", "seis", "siete", "ocho", "nueve",
+                    "diez", "once", "doce", "trece", "catorce", "quince", "dieciséis", "diecisiete", "dieciocho", "diecinueve",
+                    "veinte", "veintiuno", "veintidós", "veintitrés", "veinticuatro", "veinticinco", "veintiséis", "veintisiete", "veintiocho", "veintinueve"
+                };
+                if (apocopate && n == 1) return "un";
+                if (apocopate && n == 21) return "veintiún";
+                return under30[n];
+            }
+
+            if (n < 100)
+            {
+                string[] tens = { "", "", "", "treinta", "cuarenta", "cincuenta", "sesenta", "setenta", "ochenta", "noventa" };
+                long t = n / 10;
+                long r = n % 10;
+                if (r == 0) return tens[t];
+                return tens[t] + " y " + NumberToSpanish(r, apocopate);
+            }
+
+            if (n < 1000)
+            {
+                if (n == 100) return "cien";
+                string[] hundreds = { "", "ciento", "doscientos", "trescientos", "cuatrocientos", "quinientos", "seiscientos", "setecientos", "ochocientos", "novecientos" };
+                long h = n / 100;
+                long r = n % 100;
+                if (r == 0) return hundreds[h];
+                return hundreds[h] + " " + NumberToSpanish(r, apocopate);
+            }
+
+            if (n < 1000000)
+            {
+                long thousands = n / 1000;
+                long r = n % 1000;
+                string prefix = thousands == 1 ? "mil" : NumberToSpanish(thousands, true) + " mil";
+                if (r == 0) return prefix;
+                return prefix + " " + NumberToSpanish(r, apocopate);
+            }
+
+            if (n < 1000000000000)
+            {
+                long millions = n / 1000000;
+                long r = n % 1000000;
+                string prefix = millions == 1 ? "un millón" : NumberToSpanish(millions, true) + " millones";
+                if (r == 0) return prefix;
+                return prefix + " " + NumberToSpanish(r, apocopate);
+            }
+
+            return n.ToString(CultureInfo.InvariantCulture);
         }
 
         public static string FormatAmountDisplay(decimal amount)

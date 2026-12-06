@@ -265,11 +265,11 @@ namespace AlertasMP
 
             _btnTestAlert = new RoundedButton
             {
-                Text = "Probar alerta ($2.000)",
+                Text = "Probar alerta ($22.222)",
                 FillColor = MpBlue,
                 HoverColor = MpBlueHover,
                 ForeColor = Color.White,
-                Size = new Size(182, 38),
+                Size = new Size(188, 38),
                 Location = new Point(16, 14)
             };
             _btnTestAlert.Click += (s, e) => TriggerTestPayment();
@@ -686,7 +686,7 @@ namespace AlertasMP
             openItem.Font = new Font(openItem.Font, FontStyle.Bold);
             openItem.Click += (s, e) => RestoreFromTray();
 
-            var testItem = new ToolStripMenuItem("Probar sonido ($2.000)");
+            var testItem = new ToolStripMenuItem("Probar sonido ($22.222)");
             testItem.Click += (s, e) => TriggerTestPayment();
 
             _trayPauseItem = new ToolStripMenuItem("Pausar alertas");
@@ -1154,7 +1154,7 @@ namespace AlertasMP
             var testEvent = new PaymentEvent
             {
                 Id = "TEST-" + DateTime.Now.Ticks,
-                Amount = 2000m,
+                Amount = 22222m,
                 PayerName = "Prueba de sonido",
                 PaymentType = "Transferencia",
                 Timestamp = DateTime.Now

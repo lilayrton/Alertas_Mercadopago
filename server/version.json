@@ -1,4 +1,4 @@
 {
-  "version": "1.0.2",
-  "notes": "Reconexión instantánea en 0,5 segundos tras microcortes de red o del servidor."
+  "version": "1.0.3",
+  "notes": "Mejora en la pronunciación de montos grandes en español (ej: once mil pesos en vez de dígito por dígito) y botón de prueba de $22.222."
 }
