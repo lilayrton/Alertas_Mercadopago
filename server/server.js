@@ -23,7 +23,7 @@ const sseClients = new Map();        // clientId -> Set<{ res, mpUserId, connect
 const clientSessionStart = new Map(); // clientId -> { startedAt, lastDisconnectedAt }
 const clientCache = new Map();       // clientId -> { client, fetchedAt }
 const recentPaymentIds = new Set();
-const recentPushAlerts = new Map();  // clientId -> Array<{ amount, at }> para evitar duplicados con [Poll]
+const recentSentByChannel = new Map(); // clientId -> Array<{ amount, source, at }> deduplicacion bidireccional Push <-> Poll
 const seededUsers = new Set();
 const pollingUsers = new Set();
 
@@ -751,11 +751,12 @@ function emitIfIncomingApproved(client, payment, source) {
   };
 
   if (payload.amount > 0) {
-    // Si ya se aviso este mismo monto recientemente por el puente Android Push, evitar duplicar el sonido
-    if (source !== 'Push' && consumeMatchingPushAlert(client.id, payload.amount)) {
-      console.log(`[${source}] Deduplicado (ya avisado por Push Android) $${payload.amount} id=${payment.id} (${client.name})`);
+    // Deduplicacion bidireccional: si ya se aviso este mismo monto por el otro canal (Push <-> Poll/Webhook), no repetir
+    if (consumeOtherChannelAlert(client.id, payload.amount, source)) {
+      console.log(`[${source}] Deduplicado (ya avisado por otro canal) $${payload.amount} id=${payment.id} (${client.name})`);
       return;
     }
+    recordSentAlert(client.id, payload.amount, source);
     pushEventToClient(client.id, 'payment', payload);
     const delaySec = !Number.isNaN(approvedMs) ? Math.round((Date.now() - approvedMs) / 1000) : -1;
     console.log(`[${source}] Alerta $${payload.amount} (delay=${delaySec}s) enviada a ${client.name} (${client.mp_account_label})`);
@@ -791,8 +792,13 @@ async function handleAndroidPushAlert(url, req, res) {
     return sendJson(res, 200, { ok: true, ignored: true, reason: parsed.reason || 'not_incoming' });
   }
 
-  // Registrar para deduplicacion 1-a-1 con el [Poll] que llegara segundos despues
-  recordPushAlert(client.id, parsed.amount);
+  // Si [Poll] ya aviso este mismo monto unos segundos antes, evitar duplicar el sonido
+  if (consumeOtherChannelAlert(client.id, parsed.amount, 'Push')) {
+    console.log(`[Push] Deduplicado (ya avisado por Poll) $${parsed.amount} (${client.name})`);
+    return sendJson(res, 200, { ok: true, deduplicated: true, amount: parsed.amount });
+  }
+
+  recordSentAlert(client.id, parsed.amount, 'Push');
 
   const payload = {
     id: `PUSH-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
@@ -836,32 +842,43 @@ function parseMercadoPagoPush(title, text) {
     return { accepted: false, reason: 'invalid_amount' };
   }
 
-  // Intentar extraer nombre si viene en formato "Juan Perez te transfirio..." o "de Juan Perez"
+  // Extraer nombre del pagador:
+  // Ej: "De Ariadna Mailen Ferreira Nieto desde su cuenta de Mercado Pago."
+  // Ej: "Juan Perez te transfirio..."
   let payerName = 'Mercado Pago';
-  const beforeVerb = text.match(/^([A-ZÁÉÍÓÚÑ][A-Za-zÁÉÍÓÚÑáéíóúñ\s]{2,35}?)\s+(?:te\s+transfir|te\s+pag)/);
-  const afterDe = text.match(/\bde\s+([A-ZÁÉÍÓÚÑ][A-Za-zÁÉÍÓÚÑáéíóúñ\s]{2,35})$/);
-  if (beforeVerb) payerName = beforeVerb[1].trim();
+  const deDesde = text.match(/^De\s+([A-ZÁÉÍÓÚÑ][A-Za-zÁÉÍÓÚÑáéíóúñ\s]{2,50}?)(?:\s+desde\b|\s+por\b|\s+con\b|\.$|$)/i);
+  const beforeVerb = text.match(/^([A-ZÁÉÍÓÚÑ][A-Za-zÁÉÍÓÚÑáéíóúñ\s]{2,40}?)\s+(?:te\s+transfir|te\s+pag)/);
+  const afterDe = text.match(/\bde\s+([A-ZÁÉÍÓÚÑ][A-Za-zÁÉÍÓÚÑáéíóúñ\s]{2,40})$/);
+  if (deDesde) payerName = deDesde[1].trim();
+  else if (beforeVerb) payerName = beforeVerb[1].trim();
   else if (afterDe) payerName = afterDe[1].trim();
 
   const paymentType = lower.includes('qr') ? 'Cobro con QR' : 'Transferencia';
   return { accepted: true, amount, payerName, paymentType };
 }
 
-function recordPushAlert(clientId, amount) {
+function recordSentAlert(clientId, amount, source) {
   const now = Date.now();
-  const list = recentPushAlerts.get(clientId) || [];
-  // Limpiar entradas de mas de 15 minutos
+  const list = recentSentByChannel.get(clientId) || [];
   const fresh = list.filter((x) => now - x.at < 15 * 60 * 1000);
-  fresh.push({ amount: Math.round(amount * 100), at: now });
-  recentPushAlerts.set(clientId, fresh);
+  fresh.push({ amount: Math.round(amount * 100), source, at: now });
+  recentSentByChannel.set(clientId, fresh);
 }
 
-function consumeMatchingPushAlert(clientId, amount) {
-  const list = recentPushAlerts.get(clientId);
+function consumeOtherChannelAlert(clientId, amount, currentSource) {
+  const list = recentSentByChannel.get(clientId);
   if (!list || list.length === 0) return false;
   const now = Date.now();
   const targetCents = Math.round(amount * 100);
-  const idx = list.findIndex((x) => x.amount === targetCents && now - x.at < 15 * 60 * 1000);
+  const isPush = currentSource === 'Push';
+  // Si llega Push, busca si Poll/Webhook ya lo aviso en los ultimos 2 minutos;
+  // si llega Poll/Webhook, busca si Push ya lo aviso en los ultimos 15 minutos.
+  const maxWindowMs = isPush ? 2 * 60 * 1000 : 15 * 60 * 1000;
+  const idx = list.findIndex((x) =>
+    x.amount === targetCents &&
+    (isPush ? x.source !== 'Push' : x.source === 'Push') &&
+    now - x.at < maxWindowMs
+  );
   if (idx === -1) return false;
   list.splice(idx, 1);
   return true;
