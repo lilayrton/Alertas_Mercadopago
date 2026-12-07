@@ -23,6 +23,7 @@ const sseClients = new Map();        // clientId -> Set<{ res, mpUserId, connect
 const clientSessionStart = new Map(); // clientId -> { startedAt, lastDisconnectedAt }
 const clientCache = new Map();       // clientId -> { client, fetchedAt }
 const recentPaymentIds = new Set();
+const recentPushAlerts = new Map();  // clientId -> Array<{ amount, at }> para evitar duplicados con [Poll]
 const seededUsers = new Set();
 const pollingUsers = new Set();
 
@@ -91,6 +92,11 @@ const server = http.createServer(async (req, res) => {
     // Verificacion de licencia desde la app de escritorio
     if (req.method === 'POST' && url.pathname === '/api/license/verify') {
       return await handleLicenseVerify(req, res);
+    }
+
+    // Puente instantaneo desde notificaciones push Android (MacroDroid / app puente)
+    if (req.method === 'POST' && url.pathname === '/api/push-alert') {
+      return await handleAndroidPushAlert(url, req, res);
     }
 
     // Pagina movil para que el dueño vincule Mercado Pago desde su celular sin tocar la PC del kiosco
@@ -745,10 +751,120 @@ function emitIfIncomingApproved(client, payment, source) {
   };
 
   if (payload.amount > 0) {
+    // Si ya se aviso este mismo monto recientemente por el puente Android Push, evitar duplicar el sonido
+    if (source !== 'Push' && consumeMatchingPushAlert(client.id, payload.amount)) {
+      console.log(`[${source}] Deduplicado (ya avisado por Push Android) $${payload.amount} id=${payment.id} (${client.name})`);
+      return;
+    }
     pushEventToClient(client.id, 'payment', payload);
     const delaySec = !Number.isNaN(approvedMs) ? Math.round((Date.now() - approvedMs) / 1000) : -1;
     console.log(`[${source}] Alerta $${payload.amount} (delay=${delaySec}s) enviada a ${client.name} (${client.mp_account_label})`);
   }
+}
+
+async function handleAndroidPushAlert(url, req, res) {
+  const body = await readJson(req);
+  const rawKey = body.licenseKey || body.license || url.searchParams.get('license') || req.headers['x-license-key'] || '';
+  const key = normalizeLicense(rawKey);
+  const title = String(body.title || url.searchParams.get('title') || '').trim();
+  const text = String(body.text || body.body || url.searchParams.get('text') || '').trim();
+  const explicitAmount = body.amount !== undefined ? Number(body.amount) : NaN;
+
+  if (!key) {
+    return sendJson(res, 400, { ok: false, error: 'Falta licenseKey' });
+  }
+
+  const client = await store.getByLicenseKey(key);
+  const check = isSubscriptionValid(client);
+  if (!check.valid) {
+    return sendJson(res, 403, { ok: false, error: check.reason });
+  }
+
+  console.log(`[Push RAW] (${client.name}) title="${title}" text="${text}"`);
+
+  const parsed = !Number.isNaN(explicitAmount) && explicitAmount > 0
+    ? { accepted: true, amount: explicitAmount, payerName: 'Mercado Pago', paymentType: 'Transferencia (Push)' }
+    : parseMercadoPagoPush(title, text);
+
+  if (!parsed.accepted || !parsed.amount || parsed.amount <= 0) {
+    console.log(`[Push] Ignorado (${parsed.reason || 'no es ingreso'}) (${client.name})`);
+    return sendJson(res, 200, { ok: true, ignored: true, reason: parsed.reason || 'not_incoming' });
+  }
+
+  // Registrar para deduplicacion 1-a-1 con el [Poll] que llegara segundos despues
+  recordPushAlert(client.id, parsed.amount);
+
+  const payload = {
+    id: `PUSH-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+    amount: parsed.amount,
+    payerName: parsed.payerName,
+    paymentType: parsed.paymentType
+  };
+
+  pushEventToClient(client.id, 'payment', payload);
+  console.log(`[Push] Alerta $${payload.amount} (instantaneo) enviada a ${client.name} (${client.mp_account_label})`);
+  return sendJson(res, 200, { ok: true, sent: true, amount: payload.amount });
+}
+
+function parseMercadoPagoPush(title, text) {
+  const combined = `${title} ${text}`.trim();
+  const lower = combined.toLowerCase();
+
+  if (!combined) return { accepted: false, reason: 'empty' };
+
+  // Descartar egresos, promos, rendimientos y cobros de Point
+  const blockedRegex = /(pagaste|transferiste|enviaste|retiraste|compraste|debit|cuota|rendimiento|pr[eé]stamo|promoci|descuento|cashback|vencimiento|point|rechazad|cancelad)/i;
+  if (blockedRegex.test(lower)) {
+    return { accepted: false, reason: 'blocked_keyword' };
+  }
+
+  // Exigir señal clara de ingreso de dinero
+  const incomingRegex = /(recibiste|te transfir|te pag|ingres[oó]|acredit|cobro|cobraste|transferencia recibida|pago recibido|dinero recibido)/i;
+  if (!incomingRegex.test(lower)) {
+    return { accepted: false, reason: 'no_incoming_keyword' };
+  }
+
+  // Extraer monto en formato argentino: "$ 15.300,50", "$10", "$ 2.500", "ARS 1.200"
+  const amountMatch = combined.match(/(?:\$|ARS)\s*([0-9]{1,3}(?:\.[0-9]{3})*(?:,[0-9]{1,2})?|[0-9]+(?:,[0-9]{1,2})?)/i);
+  if (!amountMatch) {
+    return { accepted: false, reason: 'no_amount_found' };
+  }
+
+  const normalized = amountMatch[1].replace(/\./g, '').replace(',', '.');
+  const amount = Number(normalized);
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return { accepted: false, reason: 'invalid_amount' };
+  }
+
+  // Intentar extraer nombre si viene en formato "Juan Perez te transfirio..." o "de Juan Perez"
+  let payerName = 'Mercado Pago';
+  const beforeVerb = text.match(/^([A-ZÁÉÍÓÚÑ][A-Za-zÁÉÍÓÚÑáéíóúñ\s]{2,35}?)\s+(?:te\s+transfir|te\s+pag)/);
+  const afterDe = text.match(/\bde\s+([A-ZÁÉÍÓÚÑ][A-Za-zÁÉÍÓÚÑáéíóúñ\s]{2,35})$/);
+  if (beforeVerb) payerName = beforeVerb[1].trim();
+  else if (afterDe) payerName = afterDe[1].trim();
+
+  const paymentType = lower.includes('qr') ? 'Cobro con QR' : 'Transferencia';
+  return { accepted: true, amount, payerName, paymentType };
+}
+
+function recordPushAlert(clientId, amount) {
+  const now = Date.now();
+  const list = recentPushAlerts.get(clientId) || [];
+  // Limpiar entradas de mas de 15 minutos
+  const fresh = list.filter((x) => now - x.at < 15 * 60 * 1000);
+  fresh.push({ amount: Math.round(amount * 100), at: now });
+  recentPushAlerts.set(clientId, fresh);
+}
+
+function consumeMatchingPushAlert(clientId, amount) {
+  const list = recentPushAlerts.get(clientId);
+  if (!list || list.length === 0) return false;
+  const now = Date.now();
+  const targetCents = Math.round(amount * 100);
+  const idx = list.findIndex((x) => x.amount === targetCents && now - x.at < 15 * 60 * 1000);
+  if (idx === -1) return false;
+  list.splice(idx, 1);
+  return true;
 }
 
 function pushEventToClient(clientId, eventName, data) {
