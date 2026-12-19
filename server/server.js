@@ -765,13 +765,13 @@ function emitIfIncomingApproved(client, payment, source) {
 
   if (payload.amount > 0) {
     // Deduplicacion bidireccional: si ya se aviso este mismo monto por el otro canal (Push <-> Poll/Webhook), no repetir
-    if (consumeOtherChannelAlert(client.id, payload.amount, source)) {
-      console.log(`[${source}] Deduplicado (ya avisado por otro canal) $${payload.amount} id=${payment.id} (${client.name})`);
+    const delaySec = !Number.isNaN(approvedMs) ? Math.round((Date.now() - approvedMs) / 1000) : -1;
+    if (consumeOtherChannelAlert(client.id, payload.amount, source, approvedMs)) {
+      console.log(`[${source}] Deduplicado (ya avisado por otro canal, delay=${delaySec}s) $${payload.amount} id=${payment.id} (${client.name})`);
       return;
     }
-    recordSentAlert(client.id, payload.amount, source);
+    recordSentAlert(client.id, payload.amount, source, approvedMs);
     pushEventToClient(client.id, 'payment', payload);
-    const delaySec = !Number.isNaN(approvedMs) ? Math.round((Date.now() - approvedMs) / 1000) : -1;
     console.log(`[${source}] Alerta $${payload.amount} (delay=${delaySec}s) enviada a ${client.name} (${client.mp_account_label})`);
   }
 }
@@ -934,28 +934,43 @@ function parseMercadoPagoPush(title, text) {
   return { accepted: true, amount, payerName, paymentType };
 }
 
-function recordSentAlert(clientId, amount, source) {
+function recordSentAlert(clientId, amount, source, approvedMs = NaN) {
   const now = Date.now();
   const list = recentSentByChannel.get(clientId) || [];
   const fresh = list.filter((x) => now - x.at < 15 * 60 * 1000);
-  fresh.push({ amount: Math.round(amount * 100), source, at: now });
+  fresh.push({
+    amount: Math.round(amount * 100),
+    source,
+    at: now,
+    approvedMs: Number.isNaN(approvedMs) ? now : approvedMs
+  });
   recentSentByChannel.set(clientId, fresh);
 }
 
-function consumeOtherChannelAlert(clientId, amount, currentSource) {
+function consumeOtherChannelAlert(clientId, amount, currentSource, currentApprovedMs = NaN) {
   const list = recentSentByChannel.get(clientId);
   if (!list || list.length === 0) return false;
   const now = Date.now();
   const targetCents = Math.round(amount * 100);
   const isPush = currentSource === 'Push';
-  // Si llega Push, busca si Poll/Webhook ya lo aviso en los ultimos 2 minutos;
-  // si llega Poll/Webhook, busca si Push ya lo aviso en los ultimos 15 minutos.
-  const maxWindowMs = isPush ? 2 * 60 * 1000 : 15 * 60 * 1000;
-  const idx = list.findIndex((x) =>
-    x.amount === targetCents &&
-    (isPush ? x.source !== 'Push' : x.source === 'Push') &&
-    now - x.at < maxWindowMs
-  );
+  // Si llega Push, busca si Poll/Webhook ya lo aviso en los ultimos 90s;
+  // si llega Poll/Webhook, busca si Push ya lo aviso en los ultimos 15 min,
+  // PERO verificando que la fecha de aprobacion del pago sea anterior o igual
+  // al momento del Push (+15s de margen de reloj). Asi un Push huerfano anterior
+  // NUNCA puede comerse una transferencia nueva del mismo monto.
+  const maxWindowMs = isPush ? 90 * 1000 : 15 * 60 * 1000;
+  const idx = list.findIndex((x) => {
+    if (x.amount !== targetCents) return false;
+    if (isPush ? x.source === 'Push' : x.source !== 'Push') return false;
+    if (now - x.at >= maxWindowMs) return false;
+    if (!isPush && !Number.isNaN(currentApprovedMs)) {
+      // Un pago aprobado DESPUES de que llego un Push anterior no puede ser ese mismo Push
+      if (currentApprovedMs > x.at + 15000) return false;
+      // Tampoco puede ser un pago aprobado mas de 2 min antes de ese Push
+      if (x.at - currentApprovedMs > 2 * 60 * 1000) return false;
+    }
+    return true;
+  });
   if (idx === -1) return false;
   list.splice(idx, 1);
   return true;
