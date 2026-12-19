@@ -70,6 +70,7 @@ object HttpBridgeClient {
                 put("text", text)
                 put("notifiedAt", notifiedAt)
                 put("sentAt", sentAt)
+                put("client", "android-apk")
             }.toString()
 
             val req = Request.Builder()

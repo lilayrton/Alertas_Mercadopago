@@ -833,6 +833,7 @@ async function handleAndroidPushAlert(url, req, res) {
   const explicitAmount = body.amount !== undefined ? Number(body.amount) : NaN;
   const notifiedAt = body.notifiedAt ? Number(body.notifiedAt) : NaN;
   const sentAt = body.sentAt ? Number(body.sentAt) : NaN;
+  const pushClient = String(body.client || 'macrodroid/other').trim();
 
   if (!key) {
     return sendJson(res, 400, { ok: false, error: 'Falta licenseKey' });
@@ -845,7 +846,7 @@ async function handleAndroidPushAlert(url, req, res) {
     return sendJson(res, 403, { ok: false, error: check.reason });
   }
 
-  console.log(`[Push RAW] (${client.name}) title="${title}" text="${text}"`);
+  console.log(`[Push RAW] (${client.name}, via=${pushClient}) title="${title}" text="${text}"`);
 
   const parsed = !Number.isNaN(explicitAmount) && explicitAmount > 0
     ? { accepted: true, amount: explicitAmount, payerName: 'Mercado Pago', paymentType: 'Transferencia (Push)' }

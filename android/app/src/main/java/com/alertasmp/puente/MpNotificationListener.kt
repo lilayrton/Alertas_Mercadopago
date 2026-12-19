@@ -35,12 +35,11 @@ class MpNotificationListener : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn == null) return
-        if (sbn.packageName != MP_PACKAGE) return
+        val pkg = sbn.packageName?.lowercase().orEmpty()
+        if (!pkg.contains("mercadopago") && !pkg.contains("mercadolibre")) return
 
         val notification = sbn.notification ?: return
-        if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) {
-            return
-        }
+        val isGroupSummary = (notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0
 
         val notifiedAt = System.currentTimeMillis()
         val licenseKey = Prefs.getLicenseKey(this)
@@ -52,12 +51,26 @@ class MpNotificationListener : NotificationListenerService() {
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
         val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim().orEmpty()
         val shortText = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
-        val text = if (bigText.length > shortText.length) bigText else shortText
+        val textLines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+            ?.mapNotNull { it?.toString()?.trim() }
+            ?.filter { it.isNotBlank() }
+            ?.joinToString(" | ")
+            .orEmpty()
+
+        val text = listOf(bigText, shortText, textLines)
+            .filter { it.isNotBlank() }
+            .maxByOrNull { it.length }
+            .orEmpty()
 
         if (title.isBlank() && text.isBlank()) return
 
+        // Si es resumen de grupo y no contiene ningun monto ($), ignorarlo
+        if (isGroupSummary && !title.contains("$") && !text.contains("$")) {
+            return
+        }
+
         // Deduplicar actualizaciones repetidas de la misma notificacion Android dentro de 8s
-        val fingerprint = "${sbn.key}|$title|$text"
+        val fingerprint = "$pkg|$title|$text"
         val prevAt = recentFingerprints[fingerprint]
         if (prevAt != null && (notifiedAt - prevAt) < DEDUP_WINDOW_MS) {
             return
@@ -69,7 +82,7 @@ class MpNotificationListener : NotificationListenerService() {
         }
 
         val serverUrl = Prefs.getServerUrl(this)
-        BridgeLog.add("MP Push: \"$title\" | \"$text\"")
+        BridgeLog.add("MP Push [$pkg]: \"$title\" | \"$text\"")
 
         scope.launch {
             val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
