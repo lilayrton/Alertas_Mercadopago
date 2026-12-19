@@ -22,6 +22,7 @@ const pendingStates = new Map(); // state -> { localPort, clientId, createdAt }
 const sseClients = new Map();        // clientId -> Set<{ res, mpUserId, connectedAt }>
 const clientSessionStart = new Map(); // clientId -> { startedAt, lastDisconnectedAt }
 const clientCache = new Map();       // clientId -> { client, fetchedAt }
+const licenseCache = new Map();      // normalizedLicenseKey -> { client, fetchedAt }
 const recentPaymentIds = new Set();
 const recentSentByChannel = new Map(); // clientId -> Array<{ amount, source, at }> deduplicacion bidireccional Push <-> Poll
 const seededUsers = new Set();
@@ -97,6 +98,11 @@ const server = http.createServer(async (req, res) => {
     // Puente instantaneo desde notificaciones push Android (MacroDroid / app puente)
     if (req.method === 'POST' && url.pathname === '/api/push-alert') {
       return await handleAndroidPushAlert(url, req, res);
+    }
+
+    // Validacion rapida de clave y keep-alive TLS para la app Android Puente
+    if (req.method === 'GET' && url.pathname === '/api/push-ping') {
+      return await handleAndroidPushPing(url, req, res);
     }
 
     // Pagina movil para que el dueño vincule Mercado Pago desde su celular sin tocar la PC del kiosco
@@ -211,6 +217,7 @@ async function handleAdminApi(url, req, res) {
   const action = match[2] || '';
 
   if (req.method === 'DELETE' && !action) {
+    invalidateClientCache(clientId);
     disconnectClient(clientId, 'Tu licencia fue eliminada por el administrador.');
     await store.deleteClient(clientId);
     return sendJson(res, 200, { ok: true });
@@ -232,14 +239,14 @@ async function handleAdminApi(url, req, res) {
       status: 'active',
       expires_at: newExpires
     });
-    clientCache.delete(clientId);
+    invalidateClientCache(clientId, updated && updated.license_key);
     return sendJson(res, 200, { client: updated });
   }
 
   if (req.method === 'POST' && action === 'toggle') {
     const nextStatus = client.status === 'active' ? 'paused' : 'active';
     const updated = await store.updateClient(clientId, { status: nextStatus });
-    clientCache.delete(clientId);
+    invalidateClientCache(clientId, updated && updated.license_key);
     if (nextStatus !== 'active') {
       disconnectClient(clientId, 'Suscripción pausada por el administrador.');
     }
@@ -247,7 +254,7 @@ async function handleAdminApi(url, req, res) {
   }
 
   if (req.method === 'POST' && action === 'unlink') {
-    clientCache.delete(clientId);
+    invalidateClientCache(clientId, client.license_key);
     disconnectClient(clientId, 'Se desvinculó la cuenta de Mercado Pago. Volvé a conectarla.');
     const updated = await store.updateClient(clientId, {
       session_token: null,
@@ -261,7 +268,7 @@ async function handleAdminApi(url, req, res) {
   }
 
   if (req.method === 'POST' && action === 'reset-device') {
-    clientCache.delete(clientId);
+    invalidateClientCache(clientId, client.license_key);
     disconnectClient(clientId, 'Se liberó la PC desde administración. Validá tu clave nuevamente.');
     const updated = await store.updateClient(clientId, {
       device_id: '',
@@ -479,7 +486,7 @@ async function handleAuthCallback(url, res) {
     });
 
     seededUsers.delete(client.id);
-    clientCache.delete(client.id);
+    invalidateClientCache(client.id, client.license_key);
 
     if (pending.remote) {
       return sendMobileHtml(
@@ -631,7 +638,13 @@ async function pollClientById(clientId) {
   let client = cached && (Date.now() - cached.fetchedAt < 30000) ? cached.client : null;
   if (!client) {
     client = await store.getById(clientId);
-    if (client) clientCache.set(clientId, { client, fetchedAt: Date.now() });
+    if (client) {
+      const nowMs = Date.now();
+      clientCache.set(clientId, { client, fetchedAt: nowMs });
+      if (client.license_key) {
+        licenseCache.set(normalizeLicense(client.license_key), { client, fetchedAt: nowMs });
+      }
+    }
   }
 
   if (!client || !client.mp_access_token) {
@@ -763,19 +776,70 @@ function emitIfIncomingApproved(client, payment, source) {
   }
 }
 
+async function getClientByLicenseCached(normalizedKey) {
+  const cached = licenseCache.get(normalizedKey);
+  if (cached && Date.now() - cached.fetchedAt < 60000) {
+    return { client: cached.client, fromCache: true };
+  }
+  const client = await store.getByLicenseKey(normalizedKey);
+  if (client) {
+    const nowMs = Date.now();
+    licenseCache.set(normalizedKey, { client, fetchedAt: nowMs });
+    clientCache.set(client.id, { client, fetchedAt: nowMs });
+  }
+  return { client, fromCache: false };
+}
+
+function invalidateClientCache(clientId, licenseKey) {
+  if (clientId) clientCache.delete(clientId);
+  if (licenseKey) licenseCache.delete(normalizeLicense(licenseKey));
+  if (clientId) {
+    for (const [k, v] of licenseCache.entries()) {
+      if (v && v.client && v.client.id === clientId) {
+        licenseCache.delete(k);
+      }
+    }
+  }
+}
+
+async function handleAndroidPushPing(url, req, res) {
+  const rawKey = url.searchParams.get('license') || req.headers['x-license-key'] || '';
+  const key = normalizeLicense(rawKey);
+  if (!key) {
+    return sendJson(res, 200, { ok: true, ts: Date.now() });
+  }
+  const { client } = await getClientByLicenseCached(key);
+  const check = isSubscriptionValid(client);
+  if (!check.valid) {
+    return sendJson(res, 403, { ok: false, error: check.reason });
+  }
+  const pcOnline = Boolean(sseClients.get(client.id) && sseClients.get(client.id).size > 0);
+  return sendJson(res, 200, {
+    ok: true,
+    clientName: client.name,
+    accountLabel: client.mp_account_label || '',
+    pcOnline,
+    ts: Date.now()
+  });
+}
+
 async function handleAndroidPushAlert(url, req, res) {
+  const tStart = Date.now();
   const body = await readJson(req);
   const rawKey = body.licenseKey || body.license || url.searchParams.get('license') || req.headers['x-license-key'] || '';
   const key = normalizeLicense(rawKey);
   const title = String(body.title || url.searchParams.get('title') || '').trim();
   const text = String(body.text || body.body || url.searchParams.get('text') || '').trim();
   const explicitAmount = body.amount !== undefined ? Number(body.amount) : NaN;
+  const notifiedAt = body.notifiedAt ? Number(body.notifiedAt) : NaN;
+  const sentAt = body.sentAt ? Number(body.sentAt) : NaN;
 
   if (!key) {
     return sendJson(res, 400, { ok: false, error: 'Falta licenseKey' });
   }
 
-  const client = await store.getByLicenseKey(key);
+  const { client, fromCache } = await getClientByLicenseCached(key);
+  const dbMs = Date.now() - tStart;
   const check = isSubscriptionValid(client);
   if (!check.valid) {
     return sendJson(res, 403, { ok: false, error: check.reason });
@@ -800,16 +864,28 @@ async function handleAndroidPushAlert(url, req, res) {
 
   recordSentAlert(client.id, parsed.amount, 'Push');
 
+  const serverSentAt = Date.now();
   const payload = {
-    id: `PUSH-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+    id: `PUSH-${serverSentAt}-${Math.floor(Math.random() * 10000)}`,
     amount: parsed.amount,
     payerName: parsed.payerName,
-    paymentType: parsed.paymentType
+    paymentType: parsed.paymentType,
+    serverSentAt
   };
 
   pushEventToClient(client.id, 'payment', payload);
-  console.log(`[Push] Alerta $${payload.amount} (instantaneo) enviada a ${client.name} (${client.mp_account_label})`);
-  return sendJson(res, 200, { ok: true, sent: true, amount: payload.amount });
+  const totalServerMs = serverSentAt - tStart;
+  const phoneToServerMs = !Number.isNaN(notifiedAt) ? (tStart - notifiedAt) : null;
+  const netMs = !Number.isNaN(sentAt) ? (tStart - sentAt) : null;
+  const timingParts = [`srv=${totalServerMs}ms`, `db=${dbMs}ms(${fromCache ? 'ram' : 'db'})`];
+  if (phoneToServerMs !== null && Math.abs(phoneToServerMs) < 120000) {
+    timingParts.push(`phone->srv=${phoneToServerMs}ms`);
+  }
+  if (netMs !== null && Math.abs(netMs) < 120000) {
+    timingParts.push(`net=${netMs}ms`);
+  }
+  console.log(`[Push] Alerta $${payload.amount} (${timingParts.join(', ')}) enviada a ${client.name} (${client.mp_account_label})`);
+  return sendJson(res, 200, { ok: true, sent: true, amount: payload.amount, serverMs: totalServerMs });
 }
 
 function parseMercadoPagoPush(title, text) {

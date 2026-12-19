@@ -46,6 +46,48 @@ namespace AlertasMP
                 {
                     try
                     {
+                        string text = null;
+                        if (speakVoice)
+                        {
+                            string spokenAmount = FormatAmountForSpeech(amount);
+                            text = string.IsNullOrWhiteSpace(template)
+                                ? "Transferencia de " + spokenAmount
+                                : template.Replace("{monto}", spokenAmount);
+                        }
+
+                        if (playChime && _chimeWav != null && speakVoice && !string.IsNullOrEmpty(text))
+                        {
+                            // Reproducir la campanita mientras sintetizamos la voz en RAM en paralelo
+                            // para eliminar la demora de arranque de SAPI al terminar el sonido.
+                            var sw = System.Diagnostics.Stopwatch.StartNew();
+                            using (var chimeMs = new MemoryStream(_chimeWav))
+                            using (var chimePlayer = new SoundPlayer(chimeMs))
+                            {
+                                chimePlayer.Play();
+
+                                byte[] speechWav = SynthesizeToWavBytes(text);
+                                int remainingMs = 280 - (int)sw.ElapsedMilliseconds;
+                                if (remainingMs > 0)
+                                {
+                                    Thread.Sleep(remainingMs);
+                                }
+
+                                if (speechWav != null && speechWav.Length > 44)
+                                {
+                                    using (var speechMs = new MemoryStream(speechWav))
+                                    using (var speechPlayer = new SoundPlayer(speechMs))
+                                    {
+                                        speechPlayer.PlaySync();
+                                    }
+                                    return;
+                                }
+                            }
+
+                            _synth.SetOutputToDefaultAudioDevice();
+                            _synth.Speak(text);
+                            return;
+                        }
+
                         if (playChime && _chimeWav != null)
                         {
                             using (var ms = new MemoryStream(_chimeWav))
@@ -55,13 +97,9 @@ namespace AlertasMP
                             }
                         }
 
-                        if (speakVoice)
+                        if (speakVoice && !string.IsNullOrEmpty(text))
                         {
-                            string spokenAmount = FormatAmountForSpeech(amount);
-                            string text = string.IsNullOrWhiteSpace(template)
-                                ? "Transferencia de " + spokenAmount
-                                : template.Replace("{monto}", spokenAmount);
-
+                            _synth.SetOutputToDefaultAudioDevice();
                             _synth.Speak(text);
                         }
                     }
@@ -71,6 +109,24 @@ namespace AlertasMP
                     }
                 }
             });
+        }
+
+        private byte[] SynthesizeToWavBytes(string text)
+        {
+            try
+            {
+                using (var ms = new MemoryStream())
+                {
+                    _synth.SetOutputToWaveStream(ms);
+                    _synth.Speak(text);
+                    _synth.SetOutputToNull();
+                    return ms.ToArray();
+                }
+            }
+            catch
+            {
+                return null;
+            }
         }
 
         public static string FormatAmountForSpeech(decimal amount)
@@ -159,8 +215,8 @@ namespace AlertasMP
         private static byte[] BuildPleasantChimeWav()
         {
             const int sampleRate = 22050;
-            const double duration1 = 0.13;
-            const double duration2 = 0.24;
+            const double duration1 = 0.10;
+            const double duration2 = 0.18;
             int samples1 = (int)(sampleRate * duration1);
             int samples2 = (int)(sampleRate * duration2);
             int totalSamples = samples1 + samples2;

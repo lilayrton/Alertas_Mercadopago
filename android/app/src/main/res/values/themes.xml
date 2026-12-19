@@ -1,0 +1,10 @@
+<resources>
+    <style name="Theme.AlertasMPPuente" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="colorPrimary">#009EE3</item>
+        <item name="colorPrimaryVariant">#007EB5</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="android:statusBarColor">#0B1120</item>
+        <item name="android:navigationBarColor">#0B1120</item>
+        <item name="android:windowBackground">#0B1120</item>
+    </style>
+</resources>
